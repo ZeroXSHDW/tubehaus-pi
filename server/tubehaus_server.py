@@ -7641,7 +7641,7 @@ class H(BaseHTTPRequestHandler):
 
     def handle_one_request(self):
         # Handler exceptions used to escape into a socketserver traceback nobody reads.
-        print("[THERMAL] handle_one_request: method=%s path=%s" % (self.command, self.path), flush=True)
+        print("[THERMAL] handle_one_request: method=%s path=%s" % (getattr(self, "command", "?"), getattr(self, "path", "?")), flush=True)
         t0 = time.time()
         try:
             return BaseHTTPRequestHandler.handle_one_request(self)
