@@ -87,6 +87,15 @@ chmod 644 "$HOME_DIR/control-server.py" "$HOME_DIR/control-dashboard.html"
 cp deploy/config/kiosk_watchdog.sh "$HOME_DIR/kiosk_watchdog.sh"
 chmod +x "$HOME_DIR/kiosk_watchdog.sh"
 
+# Copy control dashboard files
+cp deploy/config/control-server.py "$HOME_DIR/control-server.py"
+cp deploy/config/control-dashboard.html "$HOME_DIR/control-dashboard.html"
+chmod 644 "$HOME_DIR/control-server.py" "$HOME_DIR/control-dashboard.html"
+
+# Copy watchdog script
+cp deploy/config/kiosk_watchdog.sh "$HOME_DIR/kiosk_watchdog.sh"
+chmod +x "$HOME_DIR/kiosk_watchdog.sh"
+
 sudo systemctl daemon-reload
 sudo systemctl enable --now tubehaus-cec-volume.service
 sudo systemctl enable --now tubehaus-control-dashboard.service
@@ -109,6 +118,11 @@ chmod +x "$HOME_DIR/pi-detect.sh"
 # Copy CEC discover keymap tool
 cp deploy/config/cec-discover-keymap.sh "$HOME_DIR/cec-discover-keymap.sh"
 chmod +x "$HOME_DIR/cec-discover-keymap.sh"
+
+# Copy Chromium extension
+mkdir -p "$HOME_DIR/tubehaus_ext"
+cp deploy/config/../tubehaus_ext/autoplay.js deploy/config/../tubehaus_ext/manifest.json "$HOME_DIR/tubehaus_ext/" 2>/dev/null || true
+chown -R "$USERNAME:$USERNAME" "$HOME_DIR/tubehaus_ext" 2>/dev/null || true
 
 # Copy logrotate config
 sudo cp deploy/config/logrotate.conf /etc/logrotate.d/tubehaus
