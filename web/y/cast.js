@@ -82,3 +82,22 @@ function remote(dev) {
   const send = (cmd) => lib("cast/send", { method: "POST", body: { to: dev.id, from: deviceName(), cmd } }).catch((e) => toast(e.message));
   toast(`${$t("📺 {0}에서 재생해요", dev.name)}`, $t("정지 / 재생"), () => { send({ type: "toggle" }); setTimeout(() => remote(dev), 300); }, 12000);
 }
+
+// Check for stored cast target (from QR code pairing)
+export function checkCastTarget(v) {
+  const stored = sessionStorage.getItem('yt.castTarget');
+  if (stored) {
+    try {
+      const dev = JSON.parse(stored);
+      sessionStorage.removeItem('yt.castTarget');
+      const here = player.info?.videoId === v.id;
+      const t = here ? Math.floor(player.video.currentTime) : 0;
+      lib("cast/send", { method: "POST", body: { to: dev.id, from: deviceName(), cmd: { type: "play", id: v.id, t } } })
+        .then(() => {
+          if (here) player.video.pause();
+          remote(dev);
+        })
+        .catch((e) => toast(e.message));
+    } catch { }
+  }
+}

@@ -5,6 +5,7 @@ import { $t, LANG, LANGS, LOCALE } from "./i18n.js";
 import { sound } from "./sound.js";
 import { sha256Prefix } from "./sha256.js";
 import { installDashCapabilities } from "./dash-capabilities.js";
+import { checkCastTarget } from "./cast.js";
 
 const isTouch = matchMedia("(pointer: coarse)").matches;
 const SPEEDS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
@@ -236,11 +237,11 @@ export class Player {
     await this.sp.attach(this.video);
     this.sp.configure({
       streaming: {
-        bufferingGoal: +settings.buffer || (settings.dataSaver ? 30 : 180),
-        rebufferingGoal: 2,
-        segmentPrefetchLimit: 8,
+        bufferingGoal: +settings.buffer || (settings.dataSaver ? 30 : TV_DEVICE ? 45 : 180),
+        rebufferingGoal: TV_DEVICE ? 5 : 2,
+        segmentPrefetchLimit: TV_DEVICE ? 6 : 8,
         maxDisabledTime: 0,
-        bufferBehind: 60,
+        bufferBehind: TV_DEVICE ? 30 : 60,
         retryParameters: { maxAttempts: 15, baseDelay: 150, backoffFactor: 1.3, fuzzFactor: 0.2, timeout: 45000, stallTimeout: 15000, connectionTimeout: 15000 },
         lowLatencyMode: false,
       },
@@ -267,11 +268,13 @@ export class Player {
     // kept on the server (#126): the browser's own player plays that one file (Safari can't play a WebM one)
     const keptFile = info.liveNow ? null : (await kept())[info.videoId];
     this.keptFile = keptFile && !(/\.webm$/.test(keptFile.file || "") && (IPHONE || IPAD)) ? `/api/p/yt/saved/file?id=${encodeURIComponent(info.videoId)}` : null;
-    let native = this.native = !!this.keptFile || ((IPHONE || IPAD) && settings.nativeIphone && !(info.liveNow && !info.hlsUrl));
-    if (!native || this.keptFile) await this.init();
+    let useNative = this.native = !!this.keptFile || ((IPHONE || IPAD) && settings.nativeIphone && !(info.liveNow && !info.hlsUrl));
+    if (!useNative || this.keptFile) await this.init();
     this.info = info;
     this.live = !!(info.liveNow && info.hlsUrl);
     this.lockH = null;
+    // Check for QR code cast target
+    checkCastTarget(info);
     // a reload (onError) comes back through here: its count stays with the video, or one that never plays
     // (a codec this browser can't decode, a stream that always fails) reloads forever
     if (this.retriedId !== info.videoId) { this.retriedId = info.videoId; this.retried = 0; }
@@ -286,7 +289,7 @@ export class Player {
     this.closeMenu();
     const r = this.root;
     r.classList.toggle("live", this.live);
-    r.classList.toggle("native", native);
+    r.classList.toggle("native", useNative);
     r.classList.remove("ended");
     this.q(".ytp-title").textContent = info.title;
     this.q(".ytp-poster").style.backgroundImage = `url(/vi/${info.videoId}/maxres.jpg), url(/vi/${info.videoId}/hqdefault.jpg)`;
@@ -295,22 +298,22 @@ export class Player {
     this.sb = this.pickStoryboard(info.storyboards);
     this.drawSegs();
     r.classList.add("buffering");
-    if (native && !(await this.loadNative(info, start))) {
+    if (useNative && !(await this.loadNative(info, start))) {
       if (this.info !== info) return;
       // the server could not make HLS for this video (or the kept file won't play here): Shaka plays it
-      native = this.native = false;
+      useNative = this.native = false;
       this.keptFile = null;
       r.classList.remove("native", "buffering");
       this.hideErr();
       await this.init();
       r.classList.add("buffering");
     }
-    if (!native) {
+    if (!useNative) {
       this.releaseNative();
       this.sp.configure("streaming.bufferingGoal", this.live ? 30 : +settings.buffer || (TV_DEVICE ? 20 : settings.dataSaver ? 30 : 120));
       // the cap applies from the first segment (so a TV does not start with 4K/8K and switch late)
       this.sp.configure("abr.restrictions.maxHeight", this.live ? Infinity : this.capHeight());
-      if (TV_DEVICE) this.sp.configure({ streaming: { segmentPrefetchLimit: 2, bufferBehind: 10 } });
+      if (TV_DEVICE) this.sp.configure({ streaming: { segmentPrefetchLimit: 6, bufferBehind: 30, bufferingGoal: 45, rebufferingGoal: 5 } });
       // VOD: the server's own list (every quality, VP9 too); the companion's list (MP4 only, so up to 1080p
       // on many videos) only if that fails, e.g. on an older server
       const src = this.live ? info.hlsUrl.replace(/^https?:\/\/[^/]+/, "") : `/api/p/dash/${info.videoId}.mpd`;
@@ -330,8 +333,11 @@ export class Player {
       }
     }
     this.video.playbackRate = settings.rememberSpeed ? (+settings.speed || 1) : (+sessionStorage.getItem("yt.speed") || 1);
+    // Ensure audio is unmuted and at full volume (critical for kiosk/TV mode)
+    this.video.muted = false;
+    this.video.volume = 1;
     this.startAudio();
-    if (!native) {
+    if (!useNative) {
       await this.rateTracks();
       this.applyDefaultQuality();
     }
@@ -384,6 +390,9 @@ export class Player {
     if (this.info !== info) return false;
     this.nativeOk = true;
     if (start && !this.live) v.currentTime = start;
+    // Ensure audio for native HLS path
+    v.muted = false;
+    v.volume = 1;
     return true;
   }
   releaseNative() {
@@ -405,6 +414,10 @@ export class Player {
         this.video.play().then(() => this.root.classList.add("automuted")).catch(() => { this.autoMuted = false; this.video.muted = false; });
       }
     });
+    // Ensure audio context is resumed and volume is up (for kiosk/TV mode)
+    this.video.muted = false;
+    this.video.volume = 1;
+    if (this.snd) this.snd.fade(1);
   }
   toggle() {
     if (this.ended) return this.replay();
@@ -514,10 +527,10 @@ export class Player {
     // and it stutters, appending and evicting over and over. So size the buffer from the chosen track's bitrate.
     if (this.live || !t) return;
     const secs = (120e6 * 8) / (t.bandwidth || 5e6);
-    // TVs only: 20 s ahead, 10 s behind (YouTube buffers about 15-20 s too; weak devices get busy appending)
+    // TVs: more generous buffering to prevent stuttering on weaker hardware
     // the time chosen in Settings (Buffer ahead) wins over the automatic one, still within the memory limit
-    const goal = Math.max(8, Math.min(+settings.buffer || (TV_DEVICE ? 20 : settings.dataSaver ? 30 : 120), Math.floor(secs * 0.8)));
-    const behind = Math.max(3, Math.min(TV_DEVICE ? 10 : 30, Math.floor(secs * 0.2)));
+    const goal = Math.max(15, Math.min(+settings.buffer || (TV_DEVICE ? 60 : settings.dataSaver ? 30 : 120), Math.floor(secs * 0.8)));
+    const behind = Math.max(5, Math.min(TV_DEVICE ? 20 : 30, Math.floor(secs * 0.2)));
     this.sp.configure({ streaming: { bufferingGoal: goal, bufferBehind: behind } });
   }
   capHeight() {
@@ -1436,6 +1449,11 @@ export class Player {
       this.retriedAt = Date.now();
       const t = this.video.currentTime, info = this.info;
       this.on.reload?.(info.videoId, t);
+      return;
+    }
+    // TV mode: auto-navigate to next video instead of showing error dialog
+    if (document.documentElement.classList.contains("tv")) {
+      this.on.ended?.();
       return;
     }
     this.showErr(`${$t("재생 중 문제가 생겼어요 (오류 {0})", d.code || "?")}`, $t("다시 시도"), () => this.on.reload?.(this.info?.videoId, this.video.currentTime));

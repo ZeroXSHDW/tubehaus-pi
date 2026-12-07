@@ -150,6 +150,10 @@ export function initTV() {
   const on = isTV();
   document.documentElement.classList.toggle("tv", on);
   if (!on) return;
+  
+  // Enable cast receiving in TV mode so phone can send videos
+  settings.castReceive = true;
+  
   player.root.setAttribute("tabindex", "0");
   player.root.insertAdjacentHTML("beforeend", `<div class="ytp-tvhint">${$t("↑ 설정 · ↓ 버튼 · ←/→ 10초 · 확인 재생/정지")}</div>`);
   // make the items of the player's settings menu reachable by remote whenever it opens or changes
@@ -160,12 +164,29 @@ export function initTV() {
   if (!settings.theater) settings.theater = true;
   // back to the lists stops the video (no small corner player on a TV)
   if (settings.miniplayer) settings.miniplayer = false;
+  
+  // Auto-play DJ ICEK channel on startup if not on a video page
+  const CHANNEL_ID = 'UCtqJjb-miZrlCYrQq4iXfgQ';
+  if (location.pathname === '/' || location.pathname === '/feed/subscriptions') {
+    setTimeout(() => {
+      navigate(`/channel/${CHANNEL_ID}`);
+    }, 1000);
+  }
+  
+  // Add pairing hint to TV hint
+  setTimeout(() => {
+    const hint = document.querySelector('.ytp-tvhint');
+    if (hint) {
+      hint.innerHTML += ` · <a href="/pair" data-nav style="color:var(--accent)">${$t("리모컨 연결 QR")}</a>`;
+    }
+  }, 2000);
 
   addEventListener("keydown", (e) => {
     const k = e.key;
     const typing = e.target.closest?.("input,textarea,select");
     // Back button (remotes deliver Back differently per browser; Samsung Tizen sends key code 10009, LG webOS 461)
-    if (k === "GoBack" || k === "BrowserBack" || k === "XF86Back" || k === "Escape" || (k === "Backspace" && !typing) || e.keyCode === 10009 || e.keyCode === 461) {
+    // Toshiba and other vendors may use different key codes
+    if (k === "GoBack" || k === "BrowserBack" || k === "XF86Back" || k === "Escape" || (k === "Backspace" && !typing) || e.keyCode === 10009 || e.keyCode === 461 || e.keyCode === 27 || e.keyCode === 88 || e.keyCode === 46 || e.keyCode === 166) {
       e.preventDefault(); e.stopImmediatePropagation();
       // nothing left to go back to: close the Samsung / LG TV app (the Android TV app asks __tvBack itself)
       if (back() === "exit") tvExit();
@@ -173,7 +194,11 @@ export function initTV() {
     }
     // media keys
     // Samsung and LG remotes give their media keys as key codes
-    const byCode = { 415: "MediaPlay", 19: "MediaPause", 10252: "MediaPlayPause", 417: "MediaFastForward", 412: "MediaRewind" }[e.keyCode];
+    // Toshiba and other vendors may use different key codes
+    const byCode = { 415: "MediaPlay", 19: "MediaPause", 10252: "MediaPlayPause", 417: "MediaFastForward", 412: "MediaRewind",
+      179: "MediaPlayPause", 177: "MediaPlay", 178: "MediaPause",  // Some Toshiba remotes
+      413: "MediaFastForward", 414: "MediaRewind",  // Alternative codes
+      416: "MediaTrackNext", 418: "MediaTrackPrevious" }[e.keyCode];
     const mk = byCode || k;
     const media = { MediaPlayPause: () => player.toggle(), MediaPlay: () => player.play(), MediaPause: () => player.video.pause(),
       MediaFastForward: () => player.seek(10, true), MediaRewind: () => player.seek(-10, true),

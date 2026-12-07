@@ -561,9 +561,19 @@ export async function render() {
     state.route = opt?.name || "";
     document.body.dataset.route = state.route;
     $$("#guide .gi, #mguide a, #bnav a").forEach((a) => a.classList.toggle("act", a.dataset.r === state.route));
+    // Update meta tag for watchdog monitoring
+    let pageType = state.route;
+    if (path.startsWith("/watch")) pageType = "watch";
+    else if (path.startsWith("/channel")) pageType = "channel";
+    else if (path.startsWith("/shorts")) pageType = "shorts";
+    else if (path.startsWith("/playlist")) pageType = "playlist";
+    else if (path === "/") pageType = "home";
+    let meta = document.querySelector('meta[name="page"]');
+    if (!meta) { meta = document.createElement("meta"); meta.name = "page"; document.head.appendChild(meta); }
+    meta.content = pageType;
     page.innerHTML = "";
-    document.title = siteName();            // a page with a name of its own (a video, music) sets it again
-    page.classList.remove("enter");         // restart the "rise in" of the new page (app.css: Motion)
+    document.title = siteName();
+    page.classList.remove("enter");
     void page.offsetWidth;
     page.classList.add("enter");
     const restoring = _restore;

@@ -12,10 +12,10 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="stylesheet" href="/y/font/pretendard.css?v=1">
-<link rel="stylesheet" href="/y/app.css?v=__V__">
-<link rel="stylesheet" href="/y/spatial.css?v=__V__">
+<link rel="stylesheet" href="/y/app.css?v=1796597657">
+<link rel="stylesheet" href="/y/spatial.css?v=1796597657">
 <script>/* older TV browsers (Chromium 85, #106) */if(!Array.prototype.at)Object.defineProperty(Array.prototype,"at",{value:function(i){i=Math.trunc(i)||0;if(i<0)i+=this.length;return this[i]},writable:true,configurable:true});if(!Object.hasOwn)Object.hasOwn=function(o,k){return Object.prototype.hasOwnProperty.call(o,k)};</script>
-<script>/* and their stylesheets: y/legacy.js rewrites them */if(window.CSS&&!CSS.supports("color","color-mix(in srgb, red 50%, blue)"))addEventListener("DOMContentLoaded",function(){var j=document.createElement("script");j.src="/y/legacy.js?v=__V__";document.head.appendChild(j)});</script>
+<script>/* and their stylesheets: y/legacy.js rewrites them */if(window.CSS&&!CSS.supports("color","color-mix(in srgb, red 50%, blue)"))addEventListener("DOMContentLoaded",function(){var j=document.createElement("script");j.src="/y/legacy.js?v=1796597657";document.head.appendChild(j)});</script>
 <script>
   // apply the theme early so the first paint does not flash white
   try { var s = JSON.parse(localStorage.getItem("yt.settings") || "{}"), t = s.theme || "light";
@@ -162,8 +162,8 @@
     var isTvUa = /TubeHausTV|HomeTubeTV|Android TV|GoogleTV|Google TV|AFT[A-Z]|BRAVIA|SMART-TV|SmartTV|HbbTV|Tizen|Web0S|webOS|TV Bro|Puffin.*TV|CrKey|AndroidTV|; wv\)/i.test(navigator.userAgent);
     window.__isTvUa = isTvUa;
     if (isTvUa) beacon({ ev: "boot" });
-    addEventListener("error", function (e) { beacon({ ev: "error", msg: e.message, src: (e.filename || "") + ":" + e.lineno }); });
-    addEventListener("unhandledrejection", function (e) { beacon({ ev: "reject", msg: e.reason && (e.reason.message || e.reason) }); });
+    addEventListener("error", function (e) { beacon({ ev: "error", msg: e.message, src: (e.filename || "") + ":" + e.lineno + ":" + e.colno, stack: e.error && e.error.stack }); });
+    addEventListener("unhandledrejection", function (e) { var r = e.reason; beacon({ ev: "reject", msg: r && (r.message || r), stack: r && r.stack, name: r && r.name }); });
     try { new PerformanceObserver(function (l) { l.getEntries().forEach(function (x) { if (x.duration > 700) beacon({ ev: "longtask", dur: Math.round(x.duration), at: Math.round(x.startTime) }); }); })
       .observe({ type: "longtask", buffered: true }); } catch (e) { }
     if (isTvUa) setTimeout(function () { beacon({ ev: "alive10s", tv: document.documentElement.className, cards: document.querySelectorAll(".card").length, step: window.__step || "" }); }, 10000);
@@ -186,6 +186,6 @@
   addEventListener('keydown', function (e) { if (e.key === 'Escape') closeQr(); });
 </script>
 <!-- the interface language first, then the app (#106: no top-level await for older TV browsers) -->
-<script type="module">import("/y/i18n.js").then((m) => m.ready).then(() => import("/y/main.js?v=__V__"));</script>
+<script type="module">import("/y/i18n.js").then((m) => m.ready).catch((e) => { window.__beacon?.({ ev: "i18nfail", msg: e && (e.stack || e.message), name: e && e.name }); }).then(() => import("/y/main.js?v=1796597657")).catch((e) => { window.__beacon?.({ ev: "mainfail", msg: e && (e.stack || e.message), name: e && e.name }); });</script></script>
 </body>
 </html>

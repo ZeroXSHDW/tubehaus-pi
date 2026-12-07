@@ -29,8 +29,12 @@ CEC_NAME = os.environ.get("CEC_NAME", "TubeHaus")
 LOG_FILE = os.environ.get("CEC_LOG_FILE", "/home/user/cec_volume.log")
 HANDLE_POWER = os.environ.get("CEC_HANDLE_POWER", "0") == "1"
 CEC_DEBUG = os.environ.get("CEC_DEBUG", "0") == "1"
+CEC_BIND_ADDR = os.environ.get("CEC_BIND_ADDR", "0.0.0.0")
 AUTO_STANDBY_MIN = int(os.environ.get("CEC_AUTO_STANDBY_MIN", "0"))
 AUTO_STANDBY_IDLE_SINCE = None
+
+# Force CEC adapter to /dev/cec0
+os.environ.setdefault("CEC_ADAPTER", "/dev/cec0")
 
 _KEY_MAP_ENV = os.environ.get("CEC_KEY_MAP", "")
 DEFAULT_KEY_MAP = {
@@ -57,13 +61,59 @@ except (ValueError, TypeError):
     KEY_MAP = {}
 KEY_MAP.update({int(k, 0): v for k, v in DEFAULT_KEY_MAP.items() if int(k, 0) not in KEY_MAP})
 
+# Read personal preferences from preferences.env as fallback for settings not
+# already provided via environment variables. This lets users set defaults in
+# user-config/preferences.env without editing systemd overrides.
+def load_preferences_env():
+    global AUTO_STANDBY_MIN, CEC_NAME, settings
+    pref = os.environ.get("CEC_PREFS_FILE", "/home/user/tubehaus-cec-tweaks/user-config/preferences.env")
+    try:
+        with open(pref) as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                if "=" in line:
+                    k, v = line.split("=", 1)
+                    k = k.strip()
+                    v = v.strip().strip("'").strip('"')
+                    if k == "CEC_AUTO_STANDBY_MIN" and "CEC_AUTO_STANDBY_MIN" not in os.environ:
+                        AUTO_STANDBY_MIN = int(v)
+                    elif k == "CEC_NAME" and "CEC_NAME" not in os.environ:
+                        CEC_NAME = v
+                    elif k == "CHANNEL_IDS":
+                        settings["channel_ids"] = [c.strip() for c in v.split(",") if c.strip()]
+                    elif k == "MAX_HEIGHT":
+                        try:
+                            settings["max_height"] = int(v)
+                        except ValueError:
+                            pass
+    except FileNotFoundError:
+        pass
+    except Exception:
+        pass
+
+
+settings = {          # user-configurable kiosk settings
+    "channel_ids": ["UCLsooMJoIpl_7ux2jvdPB-Q"],
+    "auto_standby_minutes": 0,
+    "channel_rotate_videos": 0,
+    "channel_rotate_minutes": 0,
+    "history_size": 50,
+    "max_height": 720,
+    "pending_channel": None,
+}
+
 vol = DEFAULT_VOL
 mute = False
 action = None         # "next"|"prev"|"play_pause"|"up"|"down"|"left"|"right"|"select"|"back"|"home"|"info"|None, returned once by /volume then cleared
 power_on = True       # TV power state (optimistic, updated by CEC messages)
 now_playing = None    # {"id":..., "title":..., "channel":..., "startedAt":...} set by extension
 lock = threading.Lock()
+cec_lock = threading.Lock()   # serialize cec-client processes (CEC bus is single-writer)
 stop = threading.Event()
+cec_traffic = []        # last 100 CEC traffic lines for /cec/discover key mapping
+user_keymap = {}        # user-discovered CEC key mappings persisted to state file
 
 
 def now_ts():
@@ -91,9 +141,12 @@ def set_now_playing(info):
 def list_devices():
     # Scan cec-client for connected CEC devices
     try:
-        p = subprocess.Popen(["cec-client", "-s", "-d", "1", "-o", "TubeHaus"],
+        lenv = dict(os.environ)
+        if os.environ.get("CEC_ADAPTER"):
+            lenv["CEC_ADAPTER"] = os.environ["CEC_ADAPTER"]
+        p = subprocess.Popen(["cec-client", "-s", "-d", "1", "-o", CEC_NAME],
                              stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                             stderr=subprocess.DEVNULL, text=True)
+                             stderr=subprocess.DEVNULL, text=True, env=lenv)
         try:
             out, _ = p.communicate("devices\n", timeout=5)
         except Exception:
@@ -122,12 +175,17 @@ def debug(msg):
 
 
 def load():
-    global vol, mute
+    global vol, mute, settings, user_keymap
     try:
         with open(STATE_FILE) as f:
             d = json.load(f)
             vol = int(d.get("vol", DEFAULT_VOL))
             mute = bool(d.get("mute", False))
+            if isinstance(d.get("settings"), dict):
+                settings.update(d["settings"])
+            if isinstance(d.get("user_keymap"), dict):
+                user_keymap = {int(k, 0): v for k, v in d["user_keymap"].items()
+                               if str(k).startswith("0x") or str(k).isdigit()}
     except Exception:
         pass
 
@@ -135,32 +193,106 @@ def load():
 def save():
     try:
         with open(STATE_FILE, "w") as f:
-            json.dump({"vol": vol, "mute": mute}, f)
+            json.dump({"vol": vol, "mute": mute, "settings": settings,
+                       "user_keymap": {hex(k): v for k, v in user_keymap.items()}}, f)
     except Exception:
         pass
 
 
 def set_vol(v):
-    global vol
+    global vol, mute
     with lock:
+        old_vol = vol
+        old_mute = mute
         vol = max(0, min(100, v))
         if vol > 0:
             mute = False
+        else:
+            mute = True  # vol=0 means muted
         save()
+    # Send actual CEC commands to the TV so physical volume matches
+    if old_vol != vol:
+        # Unmute first if TV was muted and we're setting a non-zero volume
+        if old_mute and vol > 0:
+            send_cec_command("tx 50:4B:%02x" % vol)
+        else:
+            send_cec_volume(old_vol, vol)
+
+
+def send_cec_command(cmd):
+    """Send a raw CEC command via cec-client (e.g. 'tx 50:44:41' for Vol Up)."""
+    lenv = dict(os.environ)
+    if os.environ.get("CEC_ADAPTER"):
+        lenv["CEC_ADAPTER"] = os.environ["CEC_ADAPTER"]
+    with cec_lock:
+        try:
+            p = subprocess.Popen(["cec-client", "-s", "-d", "5", "-o", CEC_NAME],
+                                 stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL, text=True, env=lenv)
+            try:
+                p.communicate(cmd + "\n", timeout=3)
+            except Exception:
+                p.kill()
+        except Exception:
+            pass
+
+
+def send_cec_volume(old_vol, new_vol):
+    """Send CEC Audio System volume commands to match new_vol from old_vol.
+    Uses absolute volume (0x4B Set Audio Volume) for large changes, relative
+    up/down steps for small changes."""
+    diff = new_vol - old_vol
+    if abs(diff) < 5:
+        return  # don't spam CEC for tiny changes
+    # Large jump: use absolute Set Audio Volume (0x4B) instead of stepping
+    if abs(diff) >= 25:
+        def _send_abs():
+            send_cec_command("tx 50:4B:%02x" % max(0, min(100, new_vol)))
+        threading.Thread(target=_send_abs, daemon=True).start()
+        return
+    steps = abs(diff) // 5
+    cmd_op = "44:41" if diff > 0 else "44:42"  # Volume Up / Volume Down
+    release = "44:45"  # User Control Released
+    def _send():
+        for _ in range(steps):
+            send_cec_command("tx 50:%s" % cmd_op)
+            time.sleep(0.1)
+        send_cec_command("tx 50:%s" % release)
+    threading.Thread(target=_send, daemon=True).start()
 
 
 def set_mute(m):
-    global mute
+    global mute, vol
     with lock:
+        old_mute = mute
         mute = bool(m)
+        cur_vol = vol
         save()
+    # Reflect mute state on TV via CEC Set Audio Volume (0x4B: 0 = muted, vol = unmuted)
+    if old_mute != mute:
+        if mute:
+            send_cec_command("tx 50:4B:00")  # Set Audio Volume = 0 (mute)
+        else:
+            # Unmuting: if vol is 0, use a sensible default so TV actually hears sound
+            unmute_vol = cur_vol if cur_vol > 0 else DEFAULT_VOL
+            send_cec_command("tx 50:4B:%02x" % max(0, min(100, unmute_vol)))  # restore volume
 
 
 def toggle_mute():
-    global mute
+    global mute, vol
     with lock:
+        old_mute = mute
         mute = not mute
+        cur_vol = vol
         save()
+    # Reflect mute state on TV via CEC Set Audio Volume (0x4B: 0 = muted, vol = unmuted)
+    if old_mute != mute:
+        if mute:
+            send_cec_command("tx 50:4B:00")  # Set Audio Volume = 0 (mute)
+        else:
+            # Unmuting: if vol is 0, use a sensible default so TV actually hears sound
+            unmute_vol = cur_vol if cur_vol > 0 else DEFAULT_VOL
+            send_cec_command("tx 50:4B:%02x" % max(0, min(100, unmute_vol)))  # restore volume
 
 
 def set_action(a):
@@ -206,9 +338,12 @@ def handle_power_off():
     if not HANDLE_POWER:
         return
     try:
-        p = subprocess.Popen(["cec-client", "-s", "-o", "TubeHaus"],
+        lenv = dict(os.environ)
+        if os.environ.get("CEC_ADAPTER"):
+            lenv["CEC_ADAPTER"] = os.environ["CEC_ADAPTER"]
+        p = subprocess.Popen(["cec-client", "-s", "-o", CEC_NAME],
                              stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
-                             stderr=subprocess.DEVNULL, text=True)
+                             stderr=subprocess.DEVNULL, text=True, env=lenv)
         try:
             p.communicate("standby 0\n", timeout=3)
         except Exception:
@@ -242,9 +377,12 @@ def switch_input_to_pi():
     # Tell the TV to switch its active source to this Pi (playback device, addr 4).
     # Image View On (0x90) from addr 4 makes most TVs auto-switch to the Pi's HDMI input.
     try:
-        p = subprocess.Popen(["cec-client", "-s", "-d", "4", "-o", "TubeHaus"],
+        lenv = dict(os.environ)
+        if os.environ.get("CEC_ADAPTER"):
+            lenv["CEC_ADAPTER"] = os.environ["CEC_ADAPTER"]
+        p = subprocess.Popen(["cec-client", "-s", "-d", "4", "-o", CEC_NAME],
                              stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
-                             stderr=subprocess.DEVNULL, text=True)
+                             stderr=subprocess.DEVNULL, text=True, env=lenv)
         try:
             p.communicate("image view on\n", timeout=3)
         except Exception:
@@ -314,6 +452,7 @@ class Handler(BaseHTTPRequestHandler):
                     "action": action,
                     "power_on": power_on,
                     "now_playing": now_playing,
+                    "settings": settings,
                 }).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -322,15 +461,103 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
-        if path != "/volume":
+        if path == "/settings":
+            with lock:
+                body = json.dumps({"ok": True, "settings": settings}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self._cors()
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if path == "/kiosk/health":
+            import subprocess
+            health = {"ok": True, "checks": {}}
+            # Chromium running?
+            try:
+                r = subprocess.run(["pgrep", "-f", "chromium.*kiosk"], capture_output=True, text=True, timeout=3)
+                health["checks"]["chromium"] = r.returncode == 0
+            except Exception:
+                health["checks"]["chromium"] = False
+            # Audio PCM running?
+            try:
+                pcm_state = "closed"
+                for card in sorted(__import__("glob").glob("/proc/asound/card*/pcm0p/sub0/status")):
+                    try:
+                        with open(card) as f:
+                            for line in f:
+                                if line.startswith("state:"):
+                                    pcm_state = line.split(":")[1].strip()
+                                    break
+                    except Exception:
+                        pass
+                    if pcm_state == "RUNNING":
+                        break
+                health["checks"]["audio_pcm"] = pcm_state in ("RUNNING", "XRUN")
+                health["checks"]["audio_pcm_state"] = pcm_state
+            except Exception:
+                health["checks"]["audio_pcm"] = False
+            # Disk space
+            try:
+                st = subprocess.run(["df", "-h", "/home/user"], capture_output=True, text=True, timeout=3)
+                lines = st.stdout.strip().split("\n")
+                if len(lines) >= 2:
+                    parts = lines[1].split()
+                    health["checks"]["disk_avail"] = parts[3] if len(parts) > 3 else "unknown"
+                    health["checks"]["disk_use_pct"] = parts[4] if len(parts) > 4 else "unknown"
+            except Exception:
+                health["checks"]["disk_avail"] = "unknown"
+            # Temperature
+            try:
+                with open("/sys/class/thermal/thermal_zone0/temp") as f:
+                    temp_mc = int(f.read().strip())
+                    health["checks"]["temp_c"] = temp_mc / 1000
+                    health["checks"]["temp_warn"] = temp_mc / 1000 > 70
+                    health["checks"]["temp_throttle"] = temp_mc / 1000 > 75
+            except Exception:
+                health["checks"]["temp_c"] = None
+            # Overall: chromium and audio must be healthy
+            health["ok"] = health["checks"].get("chromium", False) and health["checks"].get("audio_pcm", False)
+            body = json.dumps(health).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self._cors()
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if path == "/logs":
+            try:
+                with open(LOG_FILE) as f:
+                    lines = f.readlines()[-50:]  # last 50 lines
+            except FileNotFoundError:
+                lines = ["(no log file yet)"]
+            except Exception as e:
+                lines = ["(error reading log: %s)" % e]
+            body = json.dumps({"logs": [l.rstrip("\n") for l in lines]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self._cors()
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if path != "/volume" and path != "/action/pop":
             self.send_response(404)
             self.end_headers()
             return
-        with lock:
-            a = action
-            action = None
-            body = json.dumps({"vol": vol, "mute": mute, "action": a,
-                               "power_on": power_on}).encode()
+        if path == "/action/pop":
+            with lock:
+                a = action
+                action = None
+                body = json.dumps({"vol": vol, "mute": mute, "action": a,
+                                   "power_on": power_on}).encode()
+        else:
+            # /volume: peek at action without clearing (dashboard reads this)
+            with lock:
+                body = json.dumps({"vol": vol, "mute": mute, "action": action,
+                                   "power_on": power_on}).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self._cors()
@@ -339,101 +566,264 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_POST(self):
-        path = self.path.split("?", 1)[0]
-        body = self._read_body()
+        global vol, mute
         try:
-            data = json.loads(body) if body else {}
-        except Exception:
-            data = {}
-        if path == "/volume/set":
-            with lock:
-                if "vol" in data:
-                    vol = max(0, min(100, int(data["vol"])))
-                if "mute" in data:
-                    mute = bool(data["mute"])
-                save()
+            path = self.path.split("?", 1)[0]
+            body = self._read_body()
+            try:
+                data = json.loads(body) if body else {}
+            except Exception:
+                data = {}
+            if path == "/volume/set":
+                new_vol = vol
+                new_mute = mute
+                vol_changed = False
+                old_vol = vol
+                with lock:
+                    if "vol" in data:
+                        new_vol = max(0, min(100, int(data["vol"])))
+                    if "mute" in data:
+                        new_mute = bool(data["mute"])
+                    vol_changed = new_vol != vol
+                    vol = new_vol
+                    # vol > 0 forces unmute ONLY when vol itself is being set
+                    # (CEC remote volume keys). If only mute is being toggled,
+                    # respect the requested mute state.
+                    if "vol" in data and vol > 0:
+                        mute = False
+                    elif "mute" in data:
+                        mute = new_mute
+                    elif vol == 0:
+                        mute = True  # vol=0 with no explicit mute → muted
+                    # Unmuting with vol=0: bump to default volume so TV isn't silent
+                    if not mute and vol == 0:
+                        vol = DEFAULT_VOL
+                        vol_changed = True
+                    save()
+                # Send actual CEC commands to the TV so physical volume matches
+                if vol_changed:
+                    # Mute/unmute transitions use absolute Set Audio Volume (0x4B)
+                    if old_vol > 0 and vol == 0:
+                        send_cec_command("tx 50:4B:00")  # mute
+                    elif old_vol == 0 and vol > 0:
+                        send_cec_command("tx 50:4B:%02x" % vol)  # unmute + restore
+                    else:
+                        send_cec_volume(old_vol, vol)
                 body_out = json.dumps({"vol": vol, "mute": mute}).encode()
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self._cors()
-            self.end_headers()
-            self.wfile.write(body_out)
-            return
-        if path == "/track/next":
-            set_action("next")
-            self.send_response(204)
-            self._cors()
-            self.end_headers()
-            return
-        if path == "/track/prev":
-            set_action("prev")
-            self.send_response(204)
-            self._cors()
-            self.end_headers()
-            return
-        if path == "/action/next":
-            set_action("next")
-            self.send_response(204)
-            self._cors()
-            self.end_headers()
-            return
-        if path == "/action/prev":
-            set_action("prev")
-            self.send_response(204)
-            self._cors()
-            self.end_headers()
-            return
-        if path == "/action/play_pause":
-            set_action("play_pause")
-            self.send_response(204)
-            self._cors()
-            self.end_headers()
-            return
-        if path.startswith("/action/"):
-            nav = path[len("/action/"):]
-            valid = {"up","down","left","right","select","back","home","info"}
-            if nav in valid:
-                set_action(nav)
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self._cors()
+                self.end_headers()
+                self.wfile.write(body_out)
+                return
+            if path == "/settings":
+                new_settings = {}
+                with lock:
+                    if isinstance(data, dict):
+                        for k in ("channel_ids", "auto_standby_minutes",
+                                  "channel_rotate_videos", "channel_rotate_minutes",
+                                  "history_size", "max_height",
+                                  "refresh_queue", "clear_history",
+                                  "pending_channel"):
+                            if k in data:
+                                settings[k] = data[k]
+                                new_settings[k] = settings[k]
+                        save()
+                    body_out = json.dumps({"ok": True, "settings": settings}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self._cors()
+                self.end_headers()
+                self.wfile.write(body_out)
+                return
+            if path == "/track/next":
+                set_action("next")
                 self.send_response(204)
                 self._cors()
                 self.end_headers()
                 return
-        if path == "/power/off":
-            set_power(False)
-            handle_power_off()
-            self.send_response(204)
-            self._cors()
+            if path == "/track/prev":
+                set_action("prev")
+                self.send_response(204)
+                self._cors()
+                self.end_headers()
+                return
+            if path == "/action/next":
+                set_action("next")
+                self.send_response(204)
+                self._cors()
+                self.end_headers()
+                return
+            if path == "/action/prev":
+                set_action("prev")
+                self.send_response(204)
+                self._cors()
+                self.end_headers()
+                return
+            if path == "/action/play_pause":
+                set_action("play_pause")
+                self.send_response(204)
+                self._cors()
+                self.end_headers()
+                return
+            if path.startswith("/action/"):
+                nav = path[len("/action/"):]
+                valid = {"up","down","left","right","select","back","home","info"}
+                if nav in valid:
+                    set_action(nav)
+                    self.send_response(204)
+                    self._cors()
+                    self.end_headers()
+                    return
+            if path == "/power/off":
+                set_power(False)
+                handle_power_off()
+                self.send_response(204)
+                self._cors()
+                self.end_headers()
+                return
+            if path == "/channel/switch":
+                ch = data.get("channel_id") if isinstance(data, dict) else None
+                if ch:
+                    with lock:
+                        settings["pending_channel"] = ch
+                        save()
+                    self.send_response(204)
+                else:
+                    self.send_response(400)
+                self._cors()
+                self.end_headers()
+                return
+            if path == "/action/refresh_queue":
+                with lock:
+                    settings["refresh_queue"] = True
+                    save()
+                self.send_response(204)
+                self._cors()
+                self.end_headers()
+                return
+            if path == "/action/clear_history":
+                with lock:
+                    settings["clear_history"] = True
+                    save()
+                self.send_response(204)
+                self._cors()
+                self.end_headers()
+                return
+            if path == "/action/restart_cec_bridge":
+                # Signal the main loop to exit cleanly; systemd Restart=always
+                # brings the bridge back without a self-pkill gap.
+                stop.set()
+                self.send_response(204)
+                self._cors()
+                self.end_headers()
+                return
+            if path == "/action/restart_kiosk":
+                import subprocess
+                try:
+                    subprocess.run(["pkill", "-f", "chromium.*kiosk"], capture_output=True, timeout=5)
+                    subprocess.run(["pkill", "-f", "X.*:0"], capture_output=True, timeout=5)
+                except Exception:
+                    pass
+                self.send_response(204)
+                self._cors()
+                self.end_headers()
+                return
+            if path == "/action/shutdown_pi":
+                import subprocess
+                try:
+                    # Requires sudoers: user ALL=(ALL) NOPASSWD: /sbin/poweroff
+                    subprocess.run(["sudo", "/sbin/poweroff"], capture_output=True, timeout=5)
+                except Exception:
+                    pass
+                self.send_response(204)
+                self._cors()
+                self.end_headers()
+                return
+            if path == "/input/switch":
+                switch_input_to_pi()
+                self.send_response(204)
+                self._cors()
+                self.end_headers()
+                return
+            if path == "/device/list":
+                devs = list_devices()
+                body = json.dumps({"devices": devs}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self._cors()
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            if path == "/now-playing":
+                info = data if isinstance(data, dict) else {}
+                set_now_playing(info if info else None)
+                body_out = json.dumps({"now_playing": now_playing}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self._cors()
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(body_out)
+                return
+            if path == "/cec/discover":
+                with lock:
+                    traffic = list(cec_traffic)
+                body_out = json.dumps({"traffic": traffic, "key_map": {hex(k): v for k, v in KEY_MAP.items()}}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self._cors()
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(body_out)
+                return
+            if path == "/cec/keymap/set":
+                with lock:
+                    if isinstance(data, dict):
+                        for k, v in data.items():
+                            try:
+                                op = int(k, 0) if str(k).startswith("0x") else int(k)
+                                if isinstance(v, str) and v in ("volume_up","volume_down","mute_toggle",
+                                                                "track_next","track_prev","play_pause","power_off",
+                                                                "up","down","left","right","select","back","home","info"):
+                                    user_keymap[op] = v
+                                elif v is None or v == "":
+                                    user_keymap.pop(op, None)
+                            except (ValueError, TypeError):
+                                pass
+                        save()
+                body_out = json.dumps({"ok": True, "keymap": {hex(k): v for k, v in user_keymap.items()}}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self._cors()
+                self.end_headers()
+                self.wfile.write(body_out)
+                return
+            if path == "/cec/keymap/get":
+                with lock:
+                    full = {}
+                    full.update({hex(k): v for k, v in DEFAULT_KEY_MAP.items()})
+                    full.update({hex(k): v for k, v in KEY_MAP.items()})
+                    full.update({hex(k): v for k, v in user_keymap.items()})
+                body_out = json.dumps({"ok": True, "keymap": full}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self._cors()
+                self.end_headers()
+                self.wfile.write(body_out)
+                return
+            self.send_response(404)
             self.end_headers()
-            return
-        if path == "/input/switch":
-            switch_input_to_pi()
-            self.send_response(204)
-            self._cors()
-            self.end_headers()
-            return
-        if path == "/device/list":
-            devs = list_devices()
-            body = json.dumps({"devices": devs}).encode()
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self._cors()
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            self.wfile.write(body)
-            return
-        if path == "/now-playing":
-            info = data if isinstance(data, dict) else {}
-            set_now_playing(info if info else None)
-            body_out = json.dumps({"now_playing": now_playing}).encode()
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self._cors()
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            self.wfile.write(body_out)
-            return
-        self.send_response(404)
-        self.end_headers()
+        except Exception as e:
+            import traceback
+            log("do_POST error: %s" % e)
+            traceback.print_exc()
+            try:
+                self.send_response(500)
+                self.end_headers()
+            except Exception:
+                pass
 
     def log_message(self, *a):
         pass
@@ -444,14 +834,19 @@ def serve():
         try:
             sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            sock.bind(("127.0.0.1", PORT))
+            sock.bind((CEC_BIND_ADDR, PORT))
             sock.listen(5)
-            server = HTTPServer(("127.0.0.1", PORT), Handler, bind_and_activate=False)
+            server = HTTPServer((CEC_BIND_ADDR, PORT), Handler, bind_and_activate=False)
             server.socket = sock
             server.server_activate()
             log("cec volume bridge on :%d vol=%d mute=%s power_on=%s" % (PORT, vol, mute, power_on))
             while not stop.is_set():
-                server.handle_request()
+                try:
+                    server.handle_request()
+                except Exception as e:
+                    import traceback
+                    log("cec bridge request error: %s" % e)
+                    traceback.print_exc()
             server.server_close()
             return
         except OSError as e:
@@ -464,6 +859,11 @@ def serve():
 def parse_traffic(line):
     # Received frame: "TRAFFIC: [..] >> 05:44:41"  (addr:opcode:operand...)
     debug("traffic: " + line.strip())
+    # Keep last 100 lines for /cec/discover key mapping discovery
+    with lock:
+        cec_traffic.append(line.strip())
+        if len(cec_traffic) > 100:
+            cec_traffic.pop(0)
     if ">>" not in line:
         return
     payload = line.split(">>", 1)[1].strip()
@@ -497,7 +897,9 @@ def parse_traffic(line):
         return
     if operand is None:
         return
-    mapped = KEY_MAP.get(operand)
+    mapped = user_keymap.get(operand)
+    if mapped is None:
+        mapped = KEY_MAP.get(operand)
     if mapped is None:
         debug("unmapped user-control operand 0x%x" % operand)
         return
@@ -521,19 +923,23 @@ def parse_traffic(line):
 
 
 def cec_client_cmd():
-    return ["cec-client", "-t", "a", "-o", CEC_NAME]
+    return ["cec-client", "-t", "p", "-o", CEC_NAME]
 
 
 def auto_standby_watchdog():
-    """Background thread: send CEC standby after AUTO_STANDBY_MIN minutes of no CEC activity."""
-    if AUTO_STANDBY_MIN <= 0:
-        return
+    """Background thread: send CEC standby after auto_standby_minutes of no CEC activity.
+    Reads settings['auto_standby_minutes'] each loop so the /settings API can override
+    the CEC_AUTO_STANDBY_MIN env var at runtime."""
     while not stop.is_set():
         if stop.wait(30):
             return
+        with lock:
+            mins = settings.get("auto_standby_minutes", 0) or AUTO_STANDBY_MIN
+        if mins <= 0:
+            continue
         idle_since = get_idle_since()
-        if idle_since is not None and (time.time() - idle_since) >= AUTO_STANDBY_MIN * 60:
-            log("AUTO-STANDBY: %d min idle, sending CEC standby" % AUTO_STANDBY_MIN)
+        if idle_since is not None and (time.time() - idle_since) >= mins * 60:
+            log("AUTO-STANDBY: %d min idle, sending CEC standby" % mins)
             set_power(False)
             handle_power_off()
             with lock:
@@ -542,11 +948,28 @@ def auto_standby_watchdog():
 
 def listen():
     backoff = 1.0
+    # Check for CEC adapter at startup
+    adapter = os.environ.get("CEC_ADAPTER", "/dev/cec0")
+    adapter_found = False
+    for cand in [adapter, "/dev/cec", "/dev/cec0", "/dev/ttyACM0", "/dev/ttyUSB0"]:
+        if os.path.exists(cand):
+            adapter_found = True
+            os.environ["CEC_ADAPTER"] = cand
+            log("CEC adapter found at %s" % cand)
+            break
+    
+    if not adapter_found:
+        log("WARNING: No CEC adapter found, running in HTTP-only mode (no CEC hardware control)")
+        return
+    
     while not stop.is_set():
         log("starting cec-client (%s)" % " ".join(cec_client_cmd()))
         try:
+            lenv = dict(os.environ)
+            if os.environ.get("CEC_ADAPTER"):
+                lenv["CEC_ADAPTER"] = os.environ["CEC_ADAPTER"]
             p = subprocess.Popen(cec_client_cmd(), stdout=subprocess.PIPE,
-                                 stderr=subprocess.STDOUT, text=True, bufsize=1)
+                                 stderr=subprocess.STDOUT, text=True, bufsize=1, env=lenv)
         except FileNotFoundError:
             log("cec-client not installed; retrying in %ds" % backoff)
             if stop.wait(backoff):
@@ -559,12 +982,17 @@ def listen():
                 return
             backoff = min(backoff * 2, 30)
             continue
-        backoff = 1.0
+        # Track how long cec-client stays alive; only reset backoff if it
+        # runs long enough to be considered healthy (>10s). A quick crash
+        # means CEC bus issues - back off more aggressively.
+        start = time.time()
+        line_count = 0
         for line in p.stdout:
             if stop.is_set():
                 break
             if "TRAFFIC" in line:
                 parse_traffic(line)
+                line_count += 1
         p.stdout.close()
         try:
             p.terminate()
@@ -576,10 +1004,130 @@ def listen():
                 pass
         if stop.is_set():
             break
-        log("cec-client exited; reconnecting in %ds" % backoff)
-        if stop.wait(backoff):
-            return
-        backoff = min(backoff * 2, 30)
+        uptime = time.time() - start
+        if uptime > 10 and line_count > 0:
+            # cec-client was healthy: reset backoff
+            backoff = 1.0
+            log("cec-client exited cleanly after %.1fs (%d traffic lines); reconnecting in 1s" % (uptime, line_count))
+        else:
+            # cec-client crashed quickly or produced no traffic: back off
+            log("cec-client exited after %.1fs (%d traffic lines); reconnecting in %ds" % (uptime, line_count, backoff))
+            if stop.wait(backoff):
+                return
+            backoff = min(backoff * 2, 30)
+
+
+def doctor():
+    """Startup validation: checks CEC adapter, audio card, and reports issues.
+    Exit code 0 = all OK, 1 = issues found."""
+    import glob as _glob
+    issues = 0
+    print("=== TubeHaus CEC Bridge Doctor ===")
+    print()
+
+    # CEC adapter
+    adapter = os.environ.get("CEC_ADAPTER", "/dev/cec")
+    print("CEC adapter: %s" % adapter)
+    if not os.path.exists(adapter):
+        # try common alternatives
+        found = None
+        for cand in ["/dev/cec", "/dev/cec0", "/dev/ttyACM0", "/dev/ttyUSB0"]:
+            if os.path.exists(cand):
+                found = cand
+                break
+        if found:
+            print("  WARNING: %s not found, but %s exists" % (adapter, found))
+            issues += 1
+        else:
+            print("  ERROR: no CEC adapter found at %s or common paths" % adapter)
+            issues += 1
+    else:
+        print("  OK: adapter exists")
+    if not os.access(adapter, os.R_OK | os.W_OK):
+        print("  WARNING: adapter not readable/writable (needs video group)")
+        issues += 1
+
+    # cec-client
+    print()
+    print("cec-client:")
+    try:
+        subprocess.run(["which", "cec-client"], capture_output=True, check=True)
+        print("  OK: cec-client installed")
+    except Exception:
+        print("  ERROR: cec-client not installed (apt-get install cec-utils)")
+        issues += 1
+
+    # ALSA audio
+    print()
+    print("ALSA audio:")
+    cards = _glob.glob("/proc/asound/card*")
+    if not cards:
+        print("  ERROR: no ALSA cards found")
+        issues += 1
+    else:
+        for card in sorted(cards):
+            try:
+                name = open(card + "/id").read().strip()
+            except Exception:
+                name = card.split("/")[-1]
+            pcm = card + "/pcm0p/sub0/status"
+            state = "unknown"
+            try:
+                for line in open(pcm):
+                    if line.startswith("state:"):
+                        state = line.split(":")[1].strip()
+                        break
+            except Exception:
+                pass
+            print("  %s: %s (PCM: %s)" % (name, card, state))
+
+    # Settings
+    print()
+    print("Settings:")
+    print("  channel_ids: %s" % settings.get("channel_ids"))
+    print("  auto_standby_minutes: %s (env: %s)" % (
+        settings.get("auto_standby_minutes"), os.environ.get("CEC_AUTO_STANDBY_MIN", "<not set>")))
+    print("  channel_rotate_videos: %s" % settings.get("channel_rotate_videos"))
+    print("  channel_rotate_minutes: %s" % settings.get("channel_rotate_minutes"))
+    print("  history_size: %s" % settings.get("history_size"))
+    print("  max_height: %s" % settings.get("max_height"))
+
+    # State file
+    print()
+    print("State file: %s" % STATE_FILE)
+    try:
+        with open(STATE_FILE) as f:
+            import json as _json
+            d = _json.load(f)
+        print("  OK: vol=%s mute=%s" % (d.get("vol"), d.get("mute")))
+    except FileNotFoundError:
+        print("  not present (will be created on first save)")
+    except Exception as e:
+        print("  ERROR: %s" % e)
+        issues += 1
+
+    # Temperature
+    print()
+    print("Temperature:")
+    try:
+        with open("/sys/class/thermal/thermal_zone0/temp") as f:
+            temp_c = int(f.read().strip()) / 1000
+        print("  %.1f C" % temp_c)
+        if temp_c > 75:
+            print("  WARNING: above throttle threshold (75 C)")
+            issues += 1
+        elif temp_c > 70:
+            print("  WARNING: above warn threshold (70 C)")
+            issues += 1
+    except Exception:
+        print("  could not read")
+
+    print()
+    if issues:
+        print("DOCTOR: %d issue(s) found" % issues)
+        return 1
+    print("DOCTOR: all checks passed")
+    return 0
 
 
 def _signal(signum, frame):
@@ -587,13 +1135,31 @@ def _signal(signum, frame):
 
 
 if __name__ == "__main__":
+    import sys
+    if "--doctor" in sys.argv:
+        sys.exit(doctor())
     signal.signal(signal.SIGTERM, _signal)
     signal.signal(signal.SIGINT, _signal)
     load()
+    load_preferences_env()
     save()
-    threading.Thread(target=listen, daemon=True).start()
-    if AUTO_STANDBY_MIN > 0:
+    
+    # Check for CEC adapter
+    adapter = os.environ.get("CEC_ADAPTER", "/dev/cec0")
+    adapter_found = False
+    for cand in [adapter, "/dev/cec", "/dev/cec0", "/dev/ttyACM0", "/dev/ttyUSB0"]:
+        if os.path.exists(cand):
+            adapter_found = True
+            os.environ["CEC_ADAPTER"] = cand
+            break
+    
+    if adapter_found:
+        threading.Thread(target=listen, daemon=True).start()
         threading.Thread(target=auto_standby_watchdog, daemon=True).start()
-        log("auto-standby enabled: %d min idle" % AUTO_STANDBY_MIN)
+        if AUTO_STANDBY_MIN > 0:
+            log("auto-standby enabled: %d min idle (env; overridable via /settings)" % AUTO_STANDBY_MIN)
+    else:
+        log("No CEC adapter found, running HTTP API only (no CEC hardware control or auto-standby)")
+    
     serve()
     stop.set()

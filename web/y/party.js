@@ -94,7 +94,7 @@ async function poll() {
       if (d.now) P.skew = d.now - Date.now() / 1000;
       const moved = d.state && (!P.state || d.state.at !== P.state.at);
       P.seq = d.seq; P.members = d.members; P.chat = d.chat;
-      for (const x of d.reacts || []) if (x.at > P.reactAt) { P.reactAt = x.at; if (x.from !== P.me) float(x.e); }
+      for (const x of d.reacts || []) if (x.at > P.reactAt) { P.reactAt = x.at; if (x.from !== P.me) floatReaction(x.e); }
       if (moved) { P.state = d.state; if (d.state.from !== P.me) apply(d.state); }
       paint();
     } catch (e) {
@@ -171,7 +171,7 @@ function panel(open) {
     $(".py-react", P.box).onclick = (e) => {
       const b = e.target.closest("[data-e]");
       if (!b) return;
-      float(b.dataset.e);
+      floatReaction(b.dataset.e);
       api("/api/p/yt/party/update", { method: "POST", body: { code: P.code, me: P.me, react: b.dataset.e }, quiet: true }).catch(() => { });
     };
     $(".py-say", P.box).onsubmit = (e) => {
@@ -202,7 +202,7 @@ function paint() {
 }
 
 /** a reaction rises over the video (anyone's, this one's at once) */
-function float(e) {
+function floatReaction(e) {
   const host = $(".w-playerbox") || document.body;
   host.classList.add("py-fx-host");
   const fx = el(`<span class="py-fx" aria-hidden="true">${esc(e)}</span>`);

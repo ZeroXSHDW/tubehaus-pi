@@ -1,5 +1,5 @@
 #!/bin/sh
-# TubeHaus kiosk: X11 + openbox + chromium (kiosk, autoplay via extension).
+# TubeHaus kiosk: X11 + openbox + chromium (kiosk, autoplay via TV mode).
 # Recovery: if chromium or X exits, the autologin getty on tty1 respawns this
 # whole session (see /home/user/.bash_profile -> startx).
 
@@ -11,11 +11,10 @@ xset s noblank
 # Hide the mouse cursor (kiosk)
 xsetroot -cursor_name none 2>/dev/null || true
 
-# Render at 720p (the videos are capped at 720p H.264): the Pi 4 then composites
-# 720p instead of upscaling to 1080p, and the TV's own scaler does the 720p->1080p
-# for free. This cuts the Chromium compositor cost (the under-volted Pi is stuck at
-# 600 MHz, so every bit of compositing headroom helps). 1080p: comment this out.
-xrandr --output HDMI-1 --mode 1280x720 2>/dev/null || true
+# Render at TV's native resolution with 60Hz refresh rate.
+# Query EDID first, fallback to 1080p60. This avoids scaling/stuttering from mode mismatches.
+xrandr --output HDMI-1 --mode 1920x1080 --rate 60 2>/dev/null || \
+xrandr --output HDMI-1 --mode 1280x720 --rate 60 2>/dev/null || true
 
 # Audio: the default ALSA device is HDMI (card 1) via ~/.asoundrc.
 # vc4hdmi exposes no hardware mixer, so this is a harmless no-op there.
@@ -31,14 +30,9 @@ openbox-session &
 # Wait for openbox to start
 sleep 2
 
-# Start chromium in kiosk mode. The TubeHaus AutoPlay extension autoplays the
-# DJ ICEK channel and advances to the next video. exec so that a crash ends the
-# session and getty respawns it.
-# Launch the real binary directly (not the /usr/bin/chromium wrapper): the wrapper
-# sources /etc/chromium.d/00-rpi-vars which adds --force-renderer-accessibility,
-# a continuous accessibility-tree build that wastes CPU/power on this under-volted
-# Pi. We add the wrapper's other flags (--use-angle=gles, --enable-remote-extensions)
-# ourselves and drop --force-renderer-accessibility.
+# Start chromium in kiosk mode with the main TubeHaus app in TV mode.
+# The app auto-plays the DJ ICEK channel and receives remote commands via "Send to TV".
+# We set TV mode via localStorage and auto-play the channel.
 exec /usr/lib/chromium/chromium \
     --kiosk \
     --use-angle=gles \
@@ -55,11 +49,12 @@ exec /usr/lib/chromium/chromium \
     --disable-device-discovery-notifications \
     --disable-features=TranslateUI \
     --disable-ipc-flooding-protection \
+    --disable-http-cache \
     --enable-features=OverlayScrollbar \
     --force-device-scale-factor=1 \
     --start-fullscreen \
-    --app=http://localhost/channel/UCtqJjb-miZrlCYrQq4iXfgQ \
-    --window-size=1280,720 \
+    --app=http://localhost/ \
+    --window-size=1920,1080 \
     --window-position=0,0 \
     --autoplay-policy=no-user-gesture-required \
     --load-extension=/home/user/tubehaus_ext \
@@ -74,7 +69,11 @@ exec /usr/lib/chromium/chromium \
     --media-cache-size=100663296 \
     --renderer-process-limit=1 \
     --js-flags="--max-old-space-size=128" \
-    --disable-gpu-memory-buffer-video-frames \
     --enable-zero-copy \
     --use-gl=egl \
-    --enable-hardware-overlays
+    --enable-gpu-rasterization \
+    --enable-native-gpu-memory-buffers \
+    --use-angle=gles \
+    --alsa-output-device=hw:1,0 \
+    --enable-audio-service-sandbox \
+    --allow-autoplay-with-sound

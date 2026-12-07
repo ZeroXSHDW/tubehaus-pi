@@ -63,6 +63,11 @@ log "Installing systemd services..."
 sudo cp deploy/tubehaus-cec-volume.service /etc/systemd/system/
 sudo cp deploy/control-dashboard.service /etc/systemd/system/
 sudo cp deploy/kiosk-watchdog.service /etc/systemd/system/
+
+# Copy CEC volume bridge script to expected location
+cp cec_volume.py "$HOME_DIR/cec_volume.py"
+chmod +x "$HOME_DIR/cec_volume.py"
+
 sudo systemctl daemon-reload
 sudo systemctl enable --now tubehaus-cec-volume.service
 sudo systemctl enable --now tubehaus-control-dashboard.service
@@ -82,7 +87,40 @@ sed -i "s|UCtqJjb-miZrlCYrQq4iXfgQ|$CHANNEL_ID|g" "$HOME_DIR/.xinitrc"
 log "Setting up HDMI audio..."
 bash deploy/config/setup-hdmi-audio.sh
 
-# ---------------------------------------------------------------- 8. Done
+# ---------------------------------------------------------------- 8. Optional: HDMI firmware config (requires reboot)
+if [ -f /boot/firmware/config.txt ] || [ -f /boot/config.txt ]; then
+    BOOT_CONFIG="/boot/firmware/config.txt"
+    [ -f /boot/config.txt ] && [ ! -f /boot/firmware/config.txt ] && BOOT_CONFIG="/boot/config.txt"
+    log "Found boot config at $BOOT_CONFIG"
+    echo ""
+    echo "For best HDMI reliability (no stuttering, correct refresh rate),"
+    echo "add these lines to $BOOT_CONFIG (requires sudo + reboot):"
+    echo "  hdmi_force_hotplug=1"
+    echo "  hdmi_drive=2"
+    echo "  disable_overscan=1"
+    echo "  hdmi_group=1"
+    echo "  hdmi_mode=16          # 1080p60Hz (use 4 for 720p60Hz)"
+    echo "  max_framebuffer_width=1920"
+    echo "  max_framebuffer_height=1080"
+    echo "  gpu_mem=128"
+    echo ""
+    read -p "Apply these HDMI settings to $BOOT_CONFIG now? [y/N] " -n 1 -r
+    echo
+    if [[ $REPLY =~ ^[Yy]$ ]]; then
+        sudo cp "$BOOT_CONFIG" "$BOOT_CONFIG.bak.$(date +%s)"
+        grep -q "hdmi_force_hotplug=1" "$BOOT_CONFIG" || echo "hdmi_force_hotplug=1" | sudo tee -a "$BOOT_CONFIG" >/dev/null
+        grep -q "hdmi_drive=2" "$BOOT_CONFIG" || echo "hdmi_drive=2" | sudo tee -a "$BOOT_CONFIG" >/dev/null
+        grep -q "disable_overscan=1" "$BOOT_CONFIG" || echo "disable_overscan=1" | sudo tee -a "$BOOT_CONFIG" >/dev/null
+        grep -q "hdmi_group=1" "$BOOT_CONFIG" || echo "hdmi_group=1" | sudo tee -a "$BOOT_CONFIG" >/dev/null
+        grep -q "hdmi_mode=16" "$BOOT_CONFIG" || echo "hdmi_mode=16" | sudo tee -a "$BOOT_CONFIG" >/dev/null
+        grep -q "max_framebuffer_width=1920" "$BOOT_CONFIG" || echo "max_framebuffer_width=1920" | sudo tee -a "$BOOT_CONFIG" >/dev/null
+        grep -q "max_framebuffer_height=1080" "$BOOT_CONFIG" || echo "max_framebuffer_height=1080" | sudo tee -a "$BOOT_CONFIG" >/dev/null
+        grep -q "gpu_mem=128" "$BOOT_CONFIG" || echo "gpu_mem=128" | sudo tee -a "$BOOT_CONFIG" >/dev/null
+        log "HDMI settings applied to $BOOT_CONFIG. REBOOT REQUIRED."
+    fi
+fi
+
+# ---------------------------------------------------------------- 9. Done
 log "============================================="
 log "TubeHaus Pi 4 Kiosk install complete!"
 log ""

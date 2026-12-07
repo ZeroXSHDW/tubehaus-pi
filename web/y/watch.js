@@ -83,6 +83,8 @@ player.on.ended = () => {
   const inList = !!W.pl || (queue.get().length && queue.get().some((x) => x.id === W.id));
   if (inList) return goWatch(n.href);               // in a playlist: just the next item
   if (!settings.autoplay) return;
+  // TV mode: instant auto-play without end screen for 24/7 kiosk
+  if (document.documentElement.classList.contains("tv")) return goWatch(n.href);
   player.showEnd(n.v, 8, () => goWatch(n.href));
 };
 player.on.reload = async (id, t) => {

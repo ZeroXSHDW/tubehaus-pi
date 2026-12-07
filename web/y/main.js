@@ -8,7 +8,7 @@ import { watch, shorts, initMini, dockMini, stopPlayer } from "./watch.js";
 import { initTV } from "./tv.js";
 import { initDeArrow } from "./dearrow.js";
 import { initAvatars } from "./avatars.js";
-import { startReceiver, deviceName } from "./cast.js";
+import { startReceiver, deviceName, deviceId } from "./cast.js";
 import { $t, LANG, LANGS, LOCALE, REGION, FIRST_VISIT, translateDom, langLabel } from "./i18n.js";
 
 // static text of index.html in the interface language
@@ -35,9 +35,33 @@ modeReady.then(() => {
   if (set) set.before(sec);
 });
 
+// Handle ?cast=<deviceId> URL for QR code pairing - open Send to TV UI
+(function() {
+  const urlParams = new URLSearchParams(location.search);
+  const castId = urlParams.get('cast');
+  if (castId && /^[\w-]{8,64}$/.test(castId)) {
+    // Remove the cast param from URL to avoid re-sending on refresh
+    const newUrl = location.pathname + location.hash;
+    history.replaceState(null, '', newUrl);
+    // Wait for modeReady and lib to be ready, then open Send to TV UI
+    modeReady.then(() => import("./cast.js").then(({ castTo, deviceName, lib }) => {
+      // Find the device and trigger cast UI
+      lib("cast/devices", { quiet: true }).then(({ devices }) => {
+        const dev = devices.find(d => d.id === castId);
+        if (dev) {
+          // Store the target device and trigger cast UI on next video click
+          sessionStorage.setItem('yt.castTarget', JSON.stringify(dev));
+          toast($t("TV 연결됨 · 재생할 영상을 선택하면 TV로 보냅니다"));
+        }
+      }).catch(() => {});
+    }));
+  }
+})();
+
 // ---------------------------------------------------------------- routes (same URLs as YouTube)
 routes.push(
   [/^\/$/, P.home, { name: "home" }],
+  [/^\/pair$/, P.pair, { name: "pair" }],
   [/^\/watch$/, watch, { name: "watch" }],
   [/^\/shorts\/([\w-]{11})$/, (page, m, alive) => (settings.calm || settings.hideShorts ? navigate(`/watch?v=${m[1]}`, { replace: true }) : shorts(page, m, alive)), { name: "shorts" }],
   [/^\/shorts\/?$/, async (page) => {

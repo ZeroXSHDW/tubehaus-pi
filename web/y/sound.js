@@ -95,7 +95,7 @@ export function sound(el, kind) {
         // the element's own volume (the video's slider) still applies before the graph
         if (kind === "music") el.volume = 1;
         h.g.level.gain.setTargetAtTime(v, h.g.c.currentTime, 0.015);
-      } else if (kind === "music" && CAN_LEVEL) el.volume = v;
+      } else if (CAN_LEVEL) el.volume = v;
     },
     attach() {
       if (h.g) return;
@@ -128,6 +128,8 @@ export function sound(el, kind) {
       h.gain();
       // a context the browser paused (another tab took the sound device): back on when this plays
       el.addEventListener("play", () => { if (c.state !== "running") c.resume().catch(() => { }); });
+      // Force resume on first play (for kiosk/TV mode with no user gesture)
+      if (c.state === "suspended") c.resume().catch(() => { });
     },
     // the chain: level -> equalizer -> width -> balance -> night mode -> speakers, leaving out what is off
     wire() {

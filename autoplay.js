@@ -259,6 +259,7 @@
     var v = findVideo();
     var cur = v ? (v.currentTime || 0) : 0;
     var dur = v ? (v.duration || 0) : 0;
+    var rs = v ? (v.readyState || 0) : 0;
     return {
       id: nowPlaying.id,
       title: nowPlaying.title,
@@ -268,7 +269,8 @@
       duration: dur,
       paused: v ? v.paused : true,
       muted: kioskMute,
-      volume: Math.round(kioskVol * 100)
+      volume: Math.round(kioskVol * 100),
+      readyState: rs
     };
   }
 
@@ -380,7 +382,13 @@
             id: np.id,
             title: np.title,
             channel: np.channel,
-            startedAt: np.startedAt
+            startedAt: np.startedAt,
+            currentTime: np.currentTime,
+            duration: np.duration,
+            paused: np.paused,
+            muted: np.muted,
+            volume: np.volume,
+            readyState: np.readyState
           })
         }).catch(function () {});
       }

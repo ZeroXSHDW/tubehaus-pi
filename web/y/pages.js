@@ -362,6 +362,11 @@ export async function channel(page, m, alive) {
       (c.relatedChannels?.length ? `<h3 class="sec">${$t("추천 채널")}</h3><div class="chan-row">${c.relatedChannels.map((r) => `<a href="/channel/${esc(r.authorId)}" data-nav class="chan-mini">${avatar(pickThumb(r.authorThumbnails, 176), "xl")}<span>${esc(r.author)}</span></a>`).join("")}</div>` : "");
     fillProgress(body);
     if (!lv.length) body.innerHTML = empty("info", $t("아직 동영상이 없는 채널이에요"));
+    
+    // TV mode: auto-play first video
+    if (document.documentElement.classList.contains("tv") && lv.length) {
+      setTimeout(() => navigate(`/watch?v=${lv[0].id}`), 500);
+    }
     return;
   }
   if (tab === "playlists") {
@@ -820,6 +825,63 @@ export async function trending(page, m, alive) {
 
 export function hashtag(page, m) {
   navigate(`/results?search_query=${encodeURIComponent("#" + decodeURIComponent(m[1]))}`, { replace: true });
+}
+
+// ---------------------------------------------------------------- pair (QR code for TV remote)
+export async function pair(page) {
+  const { deviceId, deviceName } = await import("./cast.js");
+  const id = deviceId;
+  const name = deviceName();
+  const origin = location.origin;
+  const pairUrl = `${origin}/?cast=${id}`;
+  
+  page.innerHTML = `
+    <div class="pair-page">
+      <h1>${$t("TV 리모컨 연결")}</h1>
+      <p class="pair-desc">${$t("휴대폰으로 QR 코드를 스캔하면 이 화면을 제어할 수 있어요")}</p>
+      <div id="qrcode" class="qrcode"></div>
+      <p class="pair-url">${esc(pairUrl)}</p>
+      <div class="pair-info">
+        <p><strong>${$t("기기 이름:")}</strong> ${esc(name)}</p>
+        <p><strong>${$t("기기 ID:")}</strong> <code>${esc(id)}</code></p>
+      </div>
+      <button class="pill" onclick="location.href='/'">${$t("홈으로")}</button>
+    </div>
+    <style>
+      .pair-page { max-width: 400px; margin: 60px auto; padding: 24px; text-align: center; }
+      .pair-page h1 { margin-bottom: 8px; font-size: 24px; }
+      .pair-desc { color: var(--fg2); margin-bottom: 24px; }
+      .qrcode { display: inline-block; padding: 16px; background: #fff; border-radius: 12px; margin-bottom: 16px; }
+      .qrcode img { display: block; }
+      .pair-url { font-family: monospace; font-size: 12px; color: var(--fg3); word-break: break-all; margin-bottom: 24px; }
+      .pair-info { text-align: left; font-size: 14px; color: var(--fg2); }
+      .pair-info code { background: var(--bg2); padding: 2px 6px; border-radius: 4px; }
+    </style>
+  `;
+  
+  // Load QRCode library and generate QR code
+  if (!window.QRCode) {
+    const script = document.createElement('script');
+    script.src = '/y/lib/qrcode.min.js';
+    script.onload = () => generateQR();
+    document.head.appendChild(script);
+  } else {
+    generateQR();
+  }
+  
+  function generateQR() {
+    const qrDiv = document.getElementById('qrcode');
+    if (qrDiv && window.QRCode) {
+      new window.QRCode(qrDiv, {
+        text: pairUrl,
+        width: 256,
+        height: 256,
+        colorDark: '#000000',
+        colorLight: '#ffffff',
+        correctLevel: window.QRCode.CorrectLevel.H
+      });
+    }
+  }
 }
 
 // ---------------------------------------------------------------- settings
