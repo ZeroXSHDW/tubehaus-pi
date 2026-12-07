@@ -546,6 +546,110 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
+        if path == "/system":
+            import subprocess
+            sys_info = {}
+            # Pi model
+            try:
+                with open("/proc/device-tree/model") as f:
+                    sys_info["pi_model"] = f.read().strip("\x00")
+            except Exception:
+                sys_info["pi_model"] = "Unknown"
+            # OS
+            try:
+                with open("/etc/os-release") as f:
+                    for line in f:
+                        if line.startswith("PRETTY_NAME="):
+                            sys_info["os"] = line.split("=", 1)[1].strip().strip('"')
+                            break
+            except Exception:
+                sys_info["os"] = "Unknown"
+            # Kernel
+            try:
+                sys_info["kernel"] = subprocess.run(["uname", "-r"], capture_output=True, text=True, timeout=2).stdout.strip()
+            except Exception:
+                sys_info["kernel"] = "Unknown"
+            # Uptime
+            try:
+                with open("/proc/uptime") as f:
+                    uptime_s = float(f.read().split()[0])
+                    days = int(uptime_s // 86400)
+                    hours = int((uptime_s % 86400) // 3600)
+                    mins = int((uptime_s % 3600) // 60)
+                    sys_info["uptime"] = f"{days}d {hours}h {mins}m"
+            except Exception:
+                sys_info["uptime"] = "Unknown"
+            # Memory
+            try:
+                with open("/proc/meminfo") as f:
+                    mem = {}
+                    for line in f:
+                        if line.startswith(("MemTotal:", "MemAvailable:", "MemFree:")):
+                            k, v = line.split(":")
+                            mem[k.lower()] = int(v.split()[0]) * 1024
+                    sys_info["memory"] = mem
+            except Exception:
+                sys_info["memory"] = {}
+            # Disk
+            try:
+                st = subprocess.run(["df", "-h", "/home/user"], capture_output=True, text=True, timeout=3)
+                lines = st.stdout.strip().split("\n")
+                if len(lines) >= 2:
+                    parts = lines[1].split()
+                    sys_info["disk"] = {
+                        "size": parts[1] if len(parts) > 1 else "?",
+                        "used": parts[2] if len(parts) > 2 else "?",
+                        "avail": parts[3] if len(parts) > 3 else "?",
+                        "use_pct": parts[4] if len(parts) > 4 else "?"
+                    }
+            except Exception:
+                sys_info["disk"] = {}
+            # Docker containers
+            try:
+                st = subprocess.run(["docker", "ps", "--format", "{{.Names}}\t{{.Status}}\t{{.Image}}"], capture_output=True, text=True, timeout=5)
+                containers = []
+                for line in st.stdout.strip().split("\n"):
+                    if line:
+                        parts = line.split("\t")
+                        if len(parts) >= 3:
+                            containers.append({"name": parts[0], "status": parts[1], "image": parts[2]})
+                sys_info["docker_containers"] = containers
+            except Exception:
+                sys_info["docker_containers"] = []
+            # Systemd services
+            try:
+                services = ["tubehaus-cec-volume", "tubehaus-control-dashboard", "tubehaus-kiosk-watchdog", "docker"]
+                svc_status = {}
+                for svc in services:
+                    st = subprocess.run(["systemctl", "is-active", svc], capture_output=True, text=True, timeout=3)
+                    svc_status[svc] = st.stdout.strip() or "inactive"
+                sys_info["systemd_services"] = svc_status
+            except Exception:
+                sys_info["systemd_services"] = {}
+            # Temperature
+            try:
+                with open("/sys/class/thermal/thermal_zone0/temp") as f:
+                    temp_mc = int(f.read().strip())
+                    sys_info["temp_c"] = temp_mc / 1000
+            except Exception:
+                sys_info["temp_c"] = None
+            # CEC adapter
+            try:
+                sys_info["cec_adapter"] = os.environ.get("CEC_ADAPTER", "/dev/cec0")
+                sys_info["cec_adapter_exists"] = os.path.exists(sys_info["cec_adapter"])
+            except Exception:
+                sys_info["cec_adapter"] = "Unknown"
+                sys_info["cec_adapter_exists"] = False
+            # Version info
+            sys_info["cec_bridge_version"] = "1.2.0"
+            body = json.dumps({"ok": True, "system": sys_info}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self._cors()
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if path != "/volume" and path != "/action/pop":
             self.send_response(404)
             self.end_headers()

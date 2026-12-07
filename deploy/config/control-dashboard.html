@@ -353,6 +353,18 @@
   </div>
 </div>
 
+<!-- System Info -->
+<div class="card">
+  <h2>&#128187; System Info</h2>
+  <div id="systemInfo" style="font-size:0.85rem;color:#e2e8f0;font-family:monospace;background:rgba(0,0,0,0.3);padding:12px;border-radius:6px;border:1px solid rgba(255,255,255,0.08);max-height:300px;overflow-y:auto">
+    Loading...
+  </div>
+  <div class="btn-group btn-grid-2" style="margin-top: 10px">
+    <button class="small" onclick="fetchSystemInfo()">Refresh</button>
+    <button class="small" onclick="copySystemInfo()">Copy JSON</button>
+  </div>
+</div>
+
 <!-- System -->
 <div class="card">
   <h2>&#128187; System</h2>
@@ -903,6 +915,71 @@
         status.textContent = 'Discovery failed — is CEC_DEBUG=1 set on the bridge?';
       });
   }
+
+  function fetchSystemInfo() {
+    var el = document.getElementById('systemInfo');
+    el.textContent = 'Loading...';
+    fetch(BASE + '/system', { cache: 'no-store' })
+      .then(function (r) { return r.ok ? r.json() : {}; })
+      .then(function (d) {
+        var s = d.system || {};
+        var lines = [];
+        lines.push('Pi Model: ' + (s.pi_model || 'Unknown'));
+        lines.push('OS: ' + (s.os || 'Unknown'));
+        lines.push('Kernel: ' + (s.kernel || 'Unknown'));
+        lines.push('Uptime: ' + (s.uptime || 'Unknown'));
+        if (s.temp_c !== null && s.temp_c !== undefined) {
+          var tempClass = s.temp_c > 75 ? ' style="color:#f87171"' : s.temp_c > 70 ? ' style="color:#fbbf24"' : '';
+          lines.push('Temperature: <span' + tempClass + '>' + s.temp_c.toFixed(1) + '°C</span>');
+        }
+        if (s.memory && Object.keys(s.memory).length) {
+          var total = (s.memory.memtotal / (1024*1024)).toFixed(1);
+          var avail = (s.memory.memavailable / (1024*1024)).toFixed(1);
+          lines.push('Memory: ' + avail + ' GB / ' + total + ' GB available');
+        }
+        if (s.disk && Object.keys(s.disk).length) {
+          lines.push('Disk: ' + s.disk.avail + ' free of ' + s.disk.size + ' (' + s.disk.use_pct + ' used)');
+        }
+        lines.push('CEC Adapter: ' + (s.cec_adapter || 'Unknown') + ' (' + (s.cec_adapter_exists ? 'found' : 'missing') + ')');
+        lines.push('CEC Bridge Version: ' + (s.cec_bridge_version || 'Unknown'));
+        if (s.docker_containers && s.docker_containers.length) {
+          lines.push('');
+          lines.push('Docker Containers:');
+          s.docker_containers.forEach(function(c) {
+            lines.push('  ' + c.name + ': ' + c.status + ' (' + c.image + ')');
+          });
+        }
+        if (s.systemd_services && Object.keys(s.systemd_services).length) {
+          lines.push('');
+          lines.push('Systemd Services:');
+          for (var svc in s.systemd_services) {
+            var status = s.systemd_services[svc];
+            var statusClass = status === 'active' ? ' style="color:#4ade80"' : ' style="color:#f87171"';
+            lines.push('  ' + svc + ': <span' + statusClass + '>' + status + '</span>');
+          }
+        }
+        el.innerHTML = lines.map(function(l) { return '<div style="margin:2px 0">' + l + '</div>'; }).join('');
+      })
+      .catch(function () {
+        el.textContent = 'Failed to load system info';
+      });
+  }
+
+  function copySystemInfo() {
+    fetch(BASE + '/system', { cache: 'no-store' })
+      .then(function (r) { return r.ok ? r.json() : {}; })
+      .then(function (d) {
+        navigator.clipboard.writeText(JSON.stringify(d, null, 2));
+        var btn = event.target;
+        var old = btn.textContent;
+        btn.textContent = 'Copied!';
+        setTimeout(function () { btn.textContent = old; }, 1500);
+      });
+  }
+
+  // Auto-fetch system info on load
+  fetchSystemInfo();
+  setInterval(fetchSystemInfo, 30000);
 </script>
 
 </body>
