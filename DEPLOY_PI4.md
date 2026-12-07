@@ -223,6 +223,35 @@ docker compose up -d
 sudo bash deploy/config/install-kiosk.sh  # Re-runs config steps
 ```
 
+## 💾 Backup & Restore
+
+```bash
+# Create backup (includes config, prefs, extension, systemd override, Docker library)
+sudo bash ~/tubehaus/deploy/config/backup-kiosk.sh backup
+
+# Restore from backup
+sudo bash ~/tubehaus/deploy/config/backup-kiosk.sh restore /home/user/tubehaus-backup-20241207-120000
+```
+
+Backups include:
+- All config files (.env, .xinitrc, .bash_profile, .asoundrc)
+- CEC bridge, dashboard, watchdog scripts
+- Chromium extension (tubehaus_ext/)
+- Private preferences (~/.config/tubehaus/preferences.env)
+- Systemd override (/etc/systemd/system/tubehaus-cec-volume.service.d/override.conf)
+- Docker volume (ytlib.json - your library: subscriptions, history, playlists)
+
+## 📊 System Info Dashboard
+
+Open `http://<pi-ip>:8766` → **System Info** card (auto-refreshes every 30s):
+- Pi model, OS, kernel, uptime
+- Temperature (color-coded: green <70°C, yellow 70-75°C, red >75°C)
+- Memory usage, disk space
+- CEC adapter status
+- Docker container status (TubeHaus, Caddy, bgutil)
+- Systemd service status (CEC, Dashboard, Watchdog, Docker)
+- Copy JSON button for debugging/support
+
 ## 📚 Related Repos
 
 - **tubehaus-pi** (this repo): Main deployment, Pi 4 kiosk config
@@ -230,4 +259,4 @@ sudo bash deploy/config/install-kiosk.sh  # Re-runs config steps
 
 ## 📄 License
 
-MIT - See LICENSE file.
+AGPL-3.0 — same as upstream TubeHaus. See [LICENSE](LICENSE).

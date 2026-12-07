@@ -149,7 +149,40 @@ TV (HDMI-CEC) ◄──► Pi 4 (vc4hdmi audio + CEC)
 
 ---
 
-## Next Steps
+## Backup & Restore
+
+Backup your entire kiosk configuration:
+
+```bash
+# Create backup
+sudo bash ~/tubehaus/deploy/config/backup-kiosk.sh backup
+
+# Restore from backup (replace with your backup directory)
+sudo bash ~/tubehaus/deploy/config/backup-kiosk.sh restore /home/user/tubehaus-backup-20241207-120000
+```
+
+Backups include:
+- All config files (.env, .xinitrc, .bash_profile, .asoundrc)
+- CEC bridge, dashboard, watchdog scripts
+- Chromium extension (tubehaus_ext/)
+- Private preferences (~/.config/tubehaus/preferences.env)
+- Systemd override (/etc/systemd/system/tubehaus-cec-volume.service.d/override.conf)
+- Docker volume (ytlib.json - your library)
+
+---
+
+## System Info Dashboard
+
+Open `http://<pi-ip>:8766` → **System Info** card shows:
+- Pi model, OS, kernel, uptime
+- Temperature (color-coded: green <70°C, yellow 70-75°C, red >75°C)
+- Memory usage, disk space
+- CEC adapter status
+- Docker container status
+- Systemd service status
+- Copy JSON button for debugging
+
+---
 
 - **Full guide**: [DEPLOY_PI4.md](DEPLOY_PI4.md)
 - **Advanced CEC tools**: [tubehaus-cec-tweaks](https://github.com/ZeroXSHDW/tubehaus-cec-tweaks)
