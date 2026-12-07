@@ -1,5 +1,10 @@
 
-# Start X11 on login (tty1 only)
+# Start X11 on login (tty1 only). If startx exits (X11 crash/failure),
+# drop to a shell instead of logging the user out.
 if [ -z "$DISPLAY" ] && [ "$(tty)" = "/dev/tty1" ]; then
-    exec startx
+    startx
+    echo ""
+    echo "=== X11 session ended ==="
+    echo "Press Enter for a shell, or run 'startx' to retry kiosk."
+    read -r _
 fi

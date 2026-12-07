@@ -1,0 +1,21 @@
+{
+  "manifest_version": 3,
+  "name": "TubeHaus AutoPlay",
+  "version": "1.2.0",
+  "description": "Continuously auto-play videos across a playlist of TubeHaus channels with CEC remote volume/track/navigation control.",
+  "host_permissions": [
+    "http://localhost/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "http://localhost/*"
+      ],
+      "js": [
+        "autoplay.js"
+      ],
+      "run_at": "document_end",
+      "all_frames": false
+    }
+  ]
+}

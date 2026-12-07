@@ -1,0 +1,233 @@
+# TubeHaus on Raspberry Pi 4 - Complete Kiosk Setup
+
+This guide covers deploying TubeHaus as a dedicated TV kiosk on a Raspberry Pi 4, with full CEC remote control, hardware-accelerated video playback, and auto-play functionality.
+
+## 🎯 What You Get
+
+- **TubeHaus server** running in Docker (ARM64)
+- **Caddy** reverse proxy on port 80 (plain HTTP for LAN)
+- **CEC volume bridge** - TV remote volume/mute/navigation over HDMI
+- **Chromium kiosk mode** with AutoPlay extension
+- **Auto-play channel** (DJ ICEK by default) - walks catalogue by view count
+- **TV remote control** - volume, play/pause, next/prev, navigation
+- **Watchdog** - auto-recovers Chromium/X11/CEC on failure
+- **Log rotation** - prevents disk fill
+
+## 📋 Requirements
+
+- Raspberry Pi 4 (2GB, 4GB, or 8GB)
+- Raspberry Pi OS (64-bit recommended)
+- HDMI-CEC capable TV + HDMI cable
+- CEC adapter (built into Pi 4 HDMI port works with `vc4-hdmi` overlay)
+- 16GB+ microSD card
+
+## ⚡ Quick Install (One Command)
+
+```bash
+# Run as the pi user (not root)
+curl -L https://raw.githubusercontent.com/ZeroXSHDW/tubehaus-pi/main/deploy/config/install-kiosk.sh | bash
+```
+
+This will:
+1. Install Docker + docker compose if missing
+2. Clone the repo to `~/tubehaus`
+3. Start TubeHaus + Caddy + bgutil (PO tokens)
+4. Configure CEC adapter + udev rules + systemd override
+5. Install systemd services (CEC bridge, control dashboard, watchdog)
+6. Set up X11 autologin + Chromium kiosk session
+7. Configure HDMI audio (vc4hdmi)
+8. Optionally apply Pi 4 firmware HDMI settings
+
+## 🔧 Post-Install Steps
+
+### 1. Reboot
+```bash
+sudo reboot
+```
+
+After reboot, the Pi will:
+- Auto-login on tty1
+- Start X11 + openbox
+- Launch Chromium in kiosk mode at `http://localhost/`
+- Auto-play the DJ ICEK channel (most popular videos first)
+- Connect to CEC bridge for remote control
+
+### 2. Access Interfaces
+- **TubeHaus UI**: `http://<pi-ip>:80` (your LAN IP)
+- **Control Dashboard**: `http://<pi-ip>:8766` (CEC status, now-playing, remote control)
+- **CEC Bridge API**: `http://localhost:8765` (volume, track, power endpoints)
+
+### 3. Map Your TV Remote (if needed)
+The default CEC key map covers common remotes. If your remote buttons don't work:
+
+```bash
+# Run for 30 seconds, press every button on your remote
+sudo bash ~/cec-discover-keymap.sh 30
+```
+
+This will show unmapped CEC operands. Add them to the systemd override:
+
+```bash
+sudo mkdir -p /etc/systemd/system/tubehaus-cec-volume.service.d
+cat > /etc/systemd/system/tubehaus-cec-volume.service.d/override.conf <<'EOF'
+[Service]
+Environment="CEC_ADAPTER=/dev/cec0"
+Environment="CEC_NAME=TubeHaus"
+Environment="CEC_HANDLE_POWER=1"
+Environment="CEC_KEY_MAP={"0x5a":"volume_up","0x5b":"volume_down"}"
+EOF
+sudo systemctl daemon-reload
+sudo systemctl restart tubehaus-cec-volume.service
+```
+
+### 4. Customize Channels
+Edit your private preferences (not in this repo):
+```bash
+mkdir -p ~/.config/tubehaus
+cat > ~/.config/tubehaus/preferences.env <<'EOF'
+CHANNEL_IDS='UCtqJjb-miZrlCYrQq4iXfgQ,UCxxxxxxxxxxxxxxxxxxxx'
+EOF
+```
+
+The xinitrc sources this and uses the first channel ID.
+
+## 🛠️ Pi 4 Optimizations Included
+
+### Video Playback (Hardware Decode)
+- **H.264 only** - VP9/AV1 are software decode and stutter on Pi 4
+- Server patches `tubehaus_server.py` to offer only `avc1` codec
+- Chromium flags: `--enable-accelerated-video-decode`, `--use-gl=egl`, `--enable-gpu-rasterization`
+
+### Memory Management
+- `--js-flags=--max-old-space-size=128` (2GB Pi) or 256 (4GB+) 
+- `--renderer-process-limit=1`
+- `--disable-renderer-accessibility` (saves ~50MB RAM)
+
+### GPU Memory
+- `gpu_mem=128` in `/boot/firmware/config.txt` (required for 1080p60 decode)
+
+### HDMI Reliability
+```
+hdmi_force_hotplug=1
+hdmi_drive=2
+disable_overscan=1
+hdmi_group=1
+hdmi_mode=16          # 1080p60Hz (use 4 for 720p60Hz)
+max_framebuffer_width=1920
+max_framebuffer_height=1080
+```
+
+### Chromium Flags (Pi 4 Specific)
+```bash
+--enable-gpu --ignore-gpu-blocklist --enable-gpu-rasterization
+--enable-oop-rasterization --enable-accelerated-video-decode
+--enable-accelerated-mjpeg-decode --enable-accelerated-webm-decoding
+--enable-gpu-memory-buffer-video-frames --enable-hardware-overlays
+--enable-zero-copy --use-angle=gles --enable-native-gpu-memory-buffers
+--alsa-output-device=hw:1,0 --allow-autoplay-with-sound
+```
+
+## 📁 File Layout
+
+```
+~/tubehaus/                          # Main repo (docker compose, web, server)
+├── deploy/
+│   ├── config/
+│   │   ├── install-kiosk.sh         # One-command installer
+│   │   ├── xinitrc                  # X11 session (sources pi-detect.sh)
+│   │   ├── pi-detect.sh             # Auto-detects Pi model, HDMI, ALSA
+│   │   ├── cec-auto-connect.sh      # CEC adapter + udev + systemd
+│   │   ├── cec-discover-keymap.sh   # Maps your remote's CEC codes
+│   │   ├── setup-hdmi-audio.sh      # ALSA config for vc4hdmi
+│   │   ├── kiosk_watchdog.sh        # Watchdog: chromium/X11/CEC/audio
+│   │   ├── logrotate.conf           # Log rotation
+│   │   ├── asoundrc                 # HDMI audio default
+│   │   └── bash_profile             # Auto-startx on tty1 login
+│   ├── tubehaus-cec-volume.service  # CEC bridge systemd unit
+│   ├── control-dashboard.service    # Web dashboard systemd unit
+│   └── kiosk-watchdog.service       # Watchdog systemd unit
+├── cec_volume.py                    # CEC bridge (copied to ~/cec_volume.py)
+├── tubehaus_ext/
+│   ├── manifest.json                # Chromium extension manifest
+│   └── autoplay.js                  # Auto-play content script
+└── .env                             # Your config (copy from .env.example)
+```
+
+## 🎮 TV Remote Controls (Default Mapping)
+
+| CEC Code | Action |
+|----------|--------|
+| 0x41 | Volume Up |
+| 0x42 | Volume Down |
+| 0x43 | Mute Toggle |
+| 0x46 | Next Video |
+| 0x47 | Previous Video |
+| 0x44 | Play/Pause |
+| 0x36 | Power Off TV |
+| 0x01/0x02/0x03/0x04 | Up/Down/Left/Right |
+| 0x00 | Select/Enter |
+| 0x05 | Back/Escape |
+| 0x06 | Home |
+| 0x07 | Info (OSD) |
+
+## 🔍 Troubleshooting
+
+### CEC not working?
+```bash
+# Check adapter
+ls -la /dev/cec*
+cec-client -s -d 1 -t p -o TubeHaus
+
+# Check service
+systemctl status tubehaus-cec-volume
+journalctl -u tubehaus-cec-volume -f
+
+# Re-run auto-connect
+sudo bash ~/tubehaus/deploy/config/cec-auto-connect.sh
+```
+
+### No audio?
+```bash
+# Check ALSA cards
+cat /proc/asound/cards
+# Should show vc4hdmi at card 1
+
+# Test
+speaker-test -c 2 -t wav -D hw:1,0
+```
+
+### Chromium crashes / black screen?
+```bash
+# Check watchdog logs
+tail -f ~/kiosk_watchdog.log
+
+# Check X11
+cat ~/.local/share/xorg/Xorg.0.log
+
+# Restart watchdog
+sudo systemctl restart tubehaus-kiosk-watchdog
+```
+
+### Video stuttering?
+- Ensure `gpu_mem=128` in `/boot/firmware/config.txt` and rebooted
+- Check `TUBEHAUS_MAX_HEIGHT=1080` in `.env` (forces 1080p max)
+- Verify hardware decode: `chrome://gpu` in Chromium (remote debugging port 9222)
+
+## 🔄 Updating
+
+```bash
+cd ~/tubehaus
+git pull
+docker compose pull
+docker compose up -d
+sudo bash deploy/config/install-kiosk.sh  # Re-runs config steps
+```
+
+## 📚 Related Repos
+
+- **tubehaus-pi** (this repo): Main deployment, Pi 4 kiosk config
+- **tubehaus-cec-tweaks**: Advanced CEC tools, extended watchdog, control dashboard
+
+## 📄 License
+
+MIT - See LICENSE file.

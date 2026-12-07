@@ -238,8 +238,9 @@
     <span class="vol-label" id="volSliderVal">--%</span>
   </div>
   <div class="btn-group btn-grid-5">
-    <button class="small" onclick="setMute(true)">Mute</button>
-    <button class="small" onclick="setMute(false)">Unmute</button>
+    <button class="small" onclick="volDelta(-5)">Vol −</button>
+    <button class="small" onclick="volDelta(5)">Vol +</button>
+    <button class="small" onclick="toggleMute()">Mute / Unmute</button>
     <button class="small" onclick="setVol(0)">0%</button>
     <button class="small" onclick="setVol(40)">40%</button>
     <button class="small" onclick="setVol(75)">75%</button>
@@ -255,6 +256,132 @@
     <button onclick="actionPlayPause()">Play / Pause</button>
     <button class="danger" onclick="powerOff()">TV Standby</button>
     <button onclick="inputSwitch()">Switch Input to Pi</button>
+  </div>
+  <div class="vol-group" style="margin-top: 10px">
+    <label style="font-size:0.8rem;color:#94a3b8">Channel:</label>
+    <select id="channelSelect" style="flex:1;padding:8px;border-radius:6px;background:rgba(0,0,0,0.3);border:1px solid rgba(255,255,255,0.14);color:#e2e8f0">
+      <option value="UCtqJjb-miZrlCYrQq4iXfgQ">DJ ICEK</option>
+    </select>
+    <button class="small" onclick="switchChannel()" style="margin-left:8px">Go</button>
+  </div>
+</div>
+
+<!-- Settings -->
+<div class="card">
+  <h2>&#9881; Settings</h2>
+  <div class="status-row">
+    <div class="status-item" style="min-width: 200px">
+      <div class="label">Auto Standby (min)</div>
+      <input type="number" id="stbyInput" min="0" step="1" style="width:100%;padding:8px;border-radius:6px;background:rgba(0,0,0,0.3);border:1px solid rgba(255,255,255,0.14);color:#e2e8f0" placeholder="0=off">
+    </div>
+    <div class="status-item" style="min-width: 200px">
+      <div class="label">Rotate Videos</div>
+      <input type="number" id="rotVidInput" min="0" step="1" style="width:100%;padding:8px;border-radius:6px;background:rgba(0,0,0,0.3);border:1px solid rgba(255,255,255,0.14);color:#e2e8f0" placeholder="0=off">
+    </div>
+    <div class="status-item" style="min-width: 200px">
+      <div class="label">Rotate Minutes</div>
+      <input type="number" id="rotMinInput" min="0" step="1" style="width:100%;padding:8px;border-radius:6px;background:rgba(0,0,0,0.3);border:1px solid rgba(255,255,255,0.14);color:#e2e8f0" placeholder="0=off">
+    </div>
+    <div class="status-item" style="min-width: 200px">
+      <div class="label">History Size</div>
+      <input type="number" id="histInput" min="0" step="1" style="width:100%;padding:8px;border-radius:6px;background:rgba(0,0,0,0.3);border:1px solid rgba(255,255,255,0.14);color:#e2e8f0" placeholder="50">
+    </div>
+    <div class="status-item" style="min-width: 200px">
+      <div class="label">Max Height (p)</div>
+      <input type="number" id="maxHeightInput" min="0" step="1" style="width:100%;padding:8px;border-radius:6px;background:rgba(0,0,0,0.3);border:1px solid rgba(255,255,255,0.14);color:#e2e8f0" placeholder="720">
+    </div>
+  </div>
+  <div style="margin-top: 10px">
+    <div class="label" style="font-size:0.8rem;color:#94a3b8;margin-bottom:6px">Channel IDs (comma-separated)</div>
+    <textarea id="channelIdsInput" rows="2" style="width:100%;padding:8px;border-radius:6px;background:rgba(0,0,0,0.3);border:1px solid rgba(255,255,255,0.14);color:#e2e8f0;resize:vertical"></textarea>
+  </div>
+  <div class="btn-group btn-grid-2" style="margin-top: 10px">
+    <button class="small" onclick="saveSettings()">Save Settings</button>
+    <button class="small" onclick="loadSettings()">Reload</button>
+  </div>
+  <div class="btn-group btn-grid-2" style="margin-top: 8px">
+    <button class="small" onclick="backupSettings()">Backup</button>
+    <button class="small" onclick="document.getElementById('restoreFile').click()">Restore</button>
+    <input type="file" id="restoreFile" style="display:none" accept=".json" onchange="restoreSettings(this.files[0])">
+  </div>
+</div>
+
+<!-- Queue & History -->
+<div class="card">
+  <h2>&#9664; Queue &amp; History</h2>
+  <div class="btn-group btn-grid-2" style="margin-top: 10px">
+    <button class="small" onclick="refreshQueue()">Refresh Queue</button>
+    <button class="small" onclick="clearHistory()">Clear History</button>
+  </div>
+  <div style="margin-top: 8px">
+    <div id="queueHistoryStatus" style="font-size:0.8rem;color:#94a3b8"></div>
+  </div>
+</div>
+
+<!-- Bridge Logs -->
+<div class="card">
+  <h2>&#128221; Bridge Logs</h2>
+  <div id="logList" style="font-size:0.75rem;font-family:monospace;color:#e2e8f0;max-height:200px;overflow-y:auto;background:rgba(0,0,0,0.3);padding:8px;border-radius:4px;border:1px solid rgba(255,255,255,0.08)">Loading logs...</div>
+  <div class="btn-group btn-grid-2" style="margin-top: 8px">
+    <button class="small" onclick="refreshLogs()">Refresh</button>
+  </div>
+</div>
+
+<!-- CEC Devices -->
+<div class="card">
+  <h2>&#128251; CEC Devices</h2>
+  <div id="deviceList" style="font-size:0.85rem;color:#e2e8f0">Loading devices...</div>
+</div>
+
+<!-- CEC Key Discovery -->
+<div class="card">
+  <h2>&#128269; CEC Key Discovery</h2>
+  <div class="btn-group btn-grid-4" style="margin-top: 10px">
+    <button class="small" onclick="discoverCecKeys()">Discover Keys</button>
+    <button class="small" onclick="loadCecKeymap()">Load Keymap</button>
+    <button class="small" onclick="saveCecKeymap()">Save Keymap</button>
+    <button class="small" onclick="document.getElementById('cecKeyMapOut').select(); document.execCommand('copy')">Copy Map</button>
+  </div>
+  <div style="margin-top: 8px">
+    <div id="cecKeyStatus" style="font-size:0.8rem;color:#94a3b8"></div>
+  </div>
+  <div style="margin-top: 8px">
+    <textarea id="cecKeyMapOut" rows="3" style="width:100%;padding:8px;border-radius:6px;background:rgba(0,0,0,0.3);border:1px solid rgba(255,255,255,0.14);color:#e2e8f0;resize:vertical;font-family:monospace;font-size:0.8rem" readonly placeholder="Press Discover Keys, then press every button on your remote"></textarea>
+  </div>
+  <div style="margin-top: 8px">
+    <div id="cecKeyTraffic" style="font-size:0.75rem;font-family:monospace;color:#e2e8f0;max-height:150px;overflow-y:auto;background:rgba(0,0,0,0.3);padding:8px;border-radius:4px;border:1px solid rgba(255,255,255,0.08)"></div>
+  </div>
+</div>
+
+<!-- System -->
+<div class="card">
+  <h2>&#128187; System</h2>
+  <div class="btn-group btn-grid-4" style="margin-top: 10px">
+    <button class="small" onclick="restartCecBridge()">Restart CEC Bridge</button>
+    <button class="small" onclick="restartKiosk()">Restart Kiosk</button>
+    <button class="small" onclick="checkTubehaus()">Check TubeHaus</button>
+    <button class="small" onclick="shutdownPi()">Shut Down Pi</button>
+  </div>
+  <div style="margin-top: 8px">
+    <div id="systemStatus" style="font-size:0.8rem;color:#94a3b8"></div>
+  </div>
+</div>
+
+<!-- Sleep Timer -->
+<div class="card">
+  <h2>&#9200; Sleep Timer</h2>
+  <div class="status-row">
+    <div class="status-item" style="min-width: 150px">
+      <div class="label">Minutes</div>
+      <input type="number" id="sleepMinInput" min="1" step="1" style="width:100%;padding:8px;border-radius:6px;background:rgba(0,0,0,0.3);border:1px solid rgba(255,255,255,0.14);color:#e2e8f0" placeholder="30">
+    </div>
+  </div>
+  <div class="btn-group btn-grid-2" style="margin-top: 10px">
+    <button class="small" onclick="startSleepTimer()">Start</button>
+    <button class="small" onclick="stopSleepTimer()">Stop</button>
+  </div>
+  <div style="margin-top: 8px">
+    <div id="sleepTimerDisplay" style="font-size:0.8rem;color:#94a3b8">Timer not running</div>
   </div>
 </div>
 
@@ -287,10 +414,14 @@
 </div>
 
 <script>
-  var BASE = 'http://localhost:8765';
+  // CEC bridge runs on :8765 on the same host as this dashboard (:8766).
+  // Derive BASE from window.location so the dashboard works when accessed
+  // from any device on the LAN (not just localhost).
+  var BASE = window.location.protocol + '//' + window.location.hostname + ':8765';
   var volSlider = document.getElementById('volSlider');
   var volSliderVal = document.getElementById('volSliderVal');
   var ignoringSlider = false;
+  var currentMute = false;
 
   function updateStatus(d) {
     var ok = d.ok === true;
@@ -299,6 +430,7 @@
     document.getElementById('volValue').textContent = (typeof d.vol === 'number') ? d.vol + '%' : '--';
     document.getElementById('muteValue').textContent = d.mute === true ? 'yes' : 'no';
     document.getElementById('muteValue').className = 'value ' + (d.mute === true ? 'warn' : 'ok');
+    currentMute = d.mute === true;
     document.getElementById('powerValue').textContent = d.power_on === true ? 'on' : 'off';
     document.getElementById('powerValue').className = 'value ' + (d.power_on === true ? 'ok' : 'bad');
     document.getElementById('actionValue').textContent = d.action ? d.action : '—';
@@ -310,7 +442,7 @@
   }
 
   function fetchVpnStatus() {
-    fetch('http://localhost:8765/health', { cache: 'no-store' })
+    fetch(BASE + '/health', { cache: 'no-store' })
       .then(function (r) { return r.ok ? r.json() : {}; })
       .then(function (d) {
         var warp = d.warp || 'off';
@@ -367,11 +499,20 @@
 
   function setVol(v) {
     ignoringSlider = true;
-    api('POST', '/volume/set', { vol: v, mute: false })
+    api('POST', '/volume/set', { vol: v, mute: v === 0 })
       .then(function () { return fetch(BASE + '/volume', { cache: 'no-store' }); })
       .then(function (r) { return r.json(); })
       .then(updateStatus)
       .finally(function () { ignoringSlider = false; });
+  }
+
+  function getCurrentVol() {
+    var v = parseInt(volSlider.value, 10);
+    return isNaN(v) ? 0 : v;
+  }
+
+  function volDelta(d) {
+    setVol(Math.max(0, Math.min(100, getCurrentVol() + d)));
   }
 
   function setMute(m) {
@@ -379,6 +520,10 @@
       .then(function () { return fetch(BASE + '/volume', { cache: 'no-store' }); })
       .then(function (r) { return r.json(); })
       .then(updateStatus);
+  }
+
+  function toggleMute() {
+    setMute(!currentMute);
   }
 
   function actionNext() { api('POST', '/action/next').then(fetchStatus); }
@@ -397,6 +542,7 @@
 
   volSlider.addEventListener('input', function () {
     volSliderVal.textContent = this.value + '%';
+    if (!ignoringSlider) setVol(+this.value);
   });
   volSlider.addEventListener('change', function () {
     setVol(+this.value);
@@ -405,10 +551,360 @@
   fetchStatus();
   fetchNowPlaying();
   fetchVpnStatus();
+  fetchChannels();
+  refreshLogs();
+  loadSettings();
   setInterval(fetchStatus, 3000);
   setInterval(fetchNowPlaying, 5000);
   setInterval(fetchVpnStatus, 10000);
+  setInterval(fetchChannels, 30000);
+  setInterval(loadSettings, 30000);
+  setInterval(refreshLogs, 30000);
+
+  function fetchChannels() {
+    fetch(BASE + '/settings', { cache: 'no-store' })
+      .then(function (r) { return r.ok ? r.json() : {}; })
+      .then(function (d) {
+        var ids = d.settings && d.settings.channel_ids || [];
+        var sel = document.getElementById('channelSelect');
+        var current = sel.value;
+        sel.innerHTML = '';
+        ids.forEach(function (id) {
+          var o = document.createElement('option');
+          o.value = id;
+          o.textContent = id === 'UCtqJjb-miZrlCYrQq4iXfgQ' ? 'DJ ICEK' : id;
+          sel.appendChild(o);
+        });
+        if (ids.indexOf(current) >= 0) sel.value = current;
+      })
+      .catch(function () {});
+  }
+
+  function switchChannel() {
+    var sel = document.getElementById('channelSelect');
+    var ch = sel.value;
+    if (!ch) return;
+    api('POST', '/channel/switch', { channel_id: ch })
+      .then(function () {
+        fetchStatus();
+      })
+      .catch(function () {});
+  }
+
+  function loadSettings() {
+    fetch(BASE + '/settings', { cache: 'no-store' })
+      .then(function (r) { return r.ok ? r.json() : {}; })
+      .then(function (d) {
+        var s = d.settings || {};
+        document.getElementById('stbyInput').value = s.auto_standby_minutes || '';
+        document.getElementById('rotVidInput').value = s.channel_rotate_videos || '';
+        document.getElementById('rotMinInput').value = s.channel_rotate_minutes || '';
+        document.getElementById('histInput').value = s.history_size || '';
+        document.getElementById('maxHeightInput').value = s.max_height || '';
+        document.getElementById('channelIdsInput').value = Array.isArray(s.channel_ids) ? s.channel_ids.join(', ') : '';
+      })
+      .catch(function () {});
+  }
+
+  function saveSettings() {
+    var stby = document.getElementById('stbyInput').value;
+    var rotVid = document.getElementById('rotVidInput').value;
+    var rotMin = document.getElementById('rotMinInput').value;
+    var hist = document.getElementById('histInput').value;
+    var mh = document.getElementById('maxHeightInput').value;
+    var chStr = document.getElementById('channelIdsInput').value;
+    var body = {};
+    if (stby !== '') body.auto_standby_minutes = parseInt(stby, 10);
+    if (rotVid !== '') body.channel_rotate_videos = parseInt(rotVid, 10);
+    if (rotMin !== '') body.channel_rotate_minutes = parseInt(rotMin, 10);
+    if (hist !== '') body.history_size = parseInt(hist, 10);
+    if (mh !== '') body.max_height = parseInt(mh, 10);
+    if (chStr !== '') {
+      body.channel_ids = chStr.split(',').map(function (s) { return s.trim(); }).filter(function (s) { return s.length > 0; });
+    }
+    api('POST', '/settings', body)
+      .then(function () { loadSettings(); })
+      .catch(function () {});
+  }
+
+  // Sleep timer
+  var sleepTimerId = null;
+  var sleepSecondsLeft = 0;
+
+  function updateSleepDisplay() {
+    var el = document.getElementById('sleepTimerDisplay');
+    if (sleepTimerId === null) {
+      el.textContent = 'Timer not running';
+      return;
+    }
+    var m = Math.floor(sleepSecondsLeft / 60);
+    var s = sleepSecondsLeft % 60;
+    el.textContent = 'TV standby in ' + m + 'm ' + s + 's';
+  }
+
+  function startSleepTimer() {
+    if (sleepTimerId !== null) return;
+    var min = parseInt(document.getElementById('sleepMinInput').value, 10);
+    if (!min || min < 1) return;
+    sleepSecondsLeft = min * 60;
+    updateSleepDisplay();
+    sleepTimerId = setInterval(function () {
+      sleepSecondsLeft--;
+      updateSleepDisplay();
+      if (sleepSecondsLeft <= 0) {
+        clearInterval(sleepTimerId);
+        sleepTimerId = null;
+        sleepSecondsLeft = 0;
+        updateSleepDisplay();
+        api('POST', '/power/off').then(function () {
+          el = document.getElementById('sleepTimerDisplay');
+          el.textContent = 'TV standby sent';
+        });
+      }
+    }, 1000);
+  }
+
+  function stopSleepTimer() {
+    if (sleepTimerId !== null) {
+      clearInterval(sleepTimerId);
+      sleepTimerId = null;
+    }
+    sleepSecondsLeft = 0;
+    updateSleepDisplay();
+  }
+
+  function backupSettings() {
+    fetch(BASE + '/settings', { cache: 'no-store' })
+      .then(function (r) { return r.ok ? r.json() : {}; })
+      .then(function (d) {
+        var blob = new Blob([JSON.stringify(d, null, 2)], { type: 'application/json' });
+        var url = URL.createObjectURL(blob);
+        var a = document.createElement('a');
+        a.href = url;
+        a.download = 'tubehaus-settings-' + new Date().toISOString().slice(0, 10) + '.json';
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+      })
+      .catch(function () {});
+  }
+
+  function restoreSettings(file) {
+    if (!file) return;
+    var reader = new FileReader();
+    reader.onload = function (e) {
+      try {
+        var d = JSON.parse(e.target.result);
+        var s = d.settings || d;
+        var body = {};
+        if (Array.isArray(s.channel_ids)) body.channel_ids = s.channel_ids;
+        if (typeof s.auto_standby_minutes === 'number') body.auto_standby_minutes = s.auto_standby_minutes;
+        if (typeof s.channel_rotate_videos === 'number') body.channel_rotate_videos = s.channel_rotate_videos;
+        if (typeof s.channel_rotate_minutes === 'number') body.channel_rotate_minutes = s.channel_rotate_minutes;
+        if (typeof s.history_size === 'number') body.history_size = s.history_size;
+        api('POST', '/settings', body)
+          .then(function () { loadSettings(); })
+          .catch(function () {});
+      } catch (err) {
+        alert('Invalid settings file');
+      }
+    };
+    reader.readAsText(file);
+  }
+
+  function refreshQueue() {
+    var status = document.getElementById('queueHistoryStatus');
+    status.textContent = 'Refreshing queue...';
+    api('POST', '/action/refresh_queue')
+      .then(function () {
+        status.textContent = 'Queue refreshed.';
+        setTimeout(function () { status.textContent = ''; }, 3000);
+      })
+      .catch(function () {
+        status.textContent = 'Failed to refresh queue.';
+      });
+  }
+
+  function clearHistory() {
+    var status = document.getElementById('queueHistoryStatus');
+    status.textContent = 'Clearing history...';
+    api('POST', '/action/clear_history')
+      .then(function () {
+        status.textContent = 'History cleared.';
+        setTimeout(function () { status.textContent = ''; }, 3000);
+      })
+      .catch(function () {
+        status.textContent = 'Failed to clear history.';
+      });
+  }
+
+  function refreshLogs() {
+    fetch(BASE + '/logs', { cache: 'no-store' })
+      .then(function (r) { return r.ok ? r.json() : {}; })
+      .then(function (d) {
+        var logs = d.logs || [];
+        document.getElementById('logList').innerHTML = logs.map(function (l) {
+          return '<div style="margin:2px 0">' + esc(l) + '</div>';
+        }).join('');
+      })
+      .catch(function () {
+        document.getElementById('logList').textContent = 'Failed to load logs';
+      });
+  }
+
+  function fetchDevices() {
+    fetch(BASE + '/device/list', { cache: 'no-store' })
+      .then(function (r) { return r.ok ? r.json() : {}; })
+      .then(function (d) {
+        var devs = d.devices || [];
+        var el = document.getElementById('deviceList');
+        if (devs.length === 0) {
+          el.textContent = 'No CEC devices detected';
+          return;
+        }
+        el.innerHTML = devs.map(function (d) {
+          return '<div style="margin:4px 0;padding:6px;background:rgba(255,255,255,0.05);border-radius:4px;border-left:3px solid #fbbf24">' +
+                 '<strong>' + esc(d.type || 'device') + '</strong>: ' + (d.name || 'unknown') +
+                 '</div>';
+        }).join('');
+      })
+      .catch(function () {
+        document.getElementById('deviceList').textContent = 'Discovery failed — is CEC_DEBUG=1 set on the bridge?';
+      });
+  }
+
+  function saveCecKeymap() {
+    var status = document.getElementById('cecKeyStatus');
+    var out = document.getElementById('cecKeyMapOut');
+    try {
+      var keymap = JSON.parse(out.value || '{}');
+    } catch (e) {
+      status.textContent = 'Invalid JSON in keymap box.';
+      return;
+    }
+    api('POST', '/cec/keymap/set', keymap)
+      .then(function (r) { return r.ok ? r.json() : {}; })
+      .then(function (d) {
+        status.textContent = 'Keymap saved: ' + Object.keys(d.keymap || {}).length + ' user mappings persisted.';
+      })
+      .catch(function () {
+        status.textContent = 'Failed to save keymap.';
+      });
+  }
+
+  function loadCecKeymap() {
+    var status = document.getElementById('cecKeyStatus');
+    var out = document.getElementById('cecKeyMapOut');
+    api('GET', '/cec/keymap/get')
+      .then(function (r) { return r.ok ? r.json() : {}; })
+      .then(function (d) {
+        var keymap = d.keymap || {};
+        var entries = Object.entries(keymap).map(function (e) { return '"' + e[0] + '":"' + e[1] + '"'; });
+        out.value = '{' + entries.join(',') + '}';
+        status.textContent = 'Loaded ' + Object.keys(keymap).length + ' keymap entries (defaults + user).';
+      })
+      .catch(function () {
+        status.textContent = 'Failed to load keymap.';
+      });
+  }
+
+  function esc(s) { return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+
+  function restartCecBridge() {
+    var status = document.getElementById('systemStatus');
+    status.textContent = 'Restarting CEC bridge (watchdog will restore within ~60s)...';
+    api('POST', '/action/restart_cec_bridge')
+      .then(function () {
+        setTimeout(function () { status.textContent = 'CEC bridge restart requested.'; }, 1000);
+      })
+      .catch(function () {
+        status.textContent = 'Failed to restart CEC bridge.';
+      });
+  }
+
+  function restartKiosk() {
+    if (!confirm('Restart the entire kiosk session (X11 + Chromium)?')) return;
+    var status = document.getElementById('systemStatus');
+    status.textContent = 'Restarting kiosk session...';
+    api('POST', '/action/restart_kiosk')
+      .then(function () {
+        setTimeout(function () { status.textContent = 'Kiosk restart requested.'; }, 1000);
+      })
+      .catch(function () {
+        status.textContent = 'Failed to restart kiosk.';
+      });
+  }
+
+  function checkTubehaus() {
+    var status = document.getElementById('systemStatus');
+    status.textContent = 'Checking TubeHaus...';
+    var host = window.location.hostname;
+    var tsUrl = window.location.protocol + '//' + host + '/channel/UCtqJjb-miZrlCYrQq4iXfgQ';
+    fetch(tsUrl, { cache: 'no-store' })
+      .then(function (r) {
+        if (r.ok) {
+          status.textContent = 'TubeHaus is reachable.';
+          setTimeout(function () { status.textContent = ''; }, 3000);
+        } else {
+          status.textContent = 'TubeHaus returned ' + r.status + '.';
+        }
+      })
+      .catch(function () {
+        status.textContent = 'TubeHaus not reachable.';
+      });
+  }
+
+  function shutdownPi() {
+    if (!confirm('Shut down the Raspberry Pi now? This will power off the device.')) return;
+    if (!confirm('Are you absolutely sure? This cannot be undone remotely.')) return;
+    var status = document.getElementById('systemStatus');
+    status.textContent = 'Shutting down Pi...';
+    api('POST', '/action/shutdown_pi')
+      .then(function () {
+        status.textContent = 'Shutdown requested. Pi will power off shortly.';
+      })
+      .catch(function () {
+        status.textContent = 'Failed to shut down Pi.';
+      });
+  }
+
+  // Poll device list periodically
+  fetchDevices();
+  setInterval(fetchDevices, 30000);
+
+  function discoverCecKeys() {
+    var status = document.getElementById('cecKeyStatus');
+    var traffic = document.getElementById('cecKeyTraffic');
+    var out = document.getElementById('cecKeyMapOut');
+    status.textContent = 'Discovering CEC keys — press every button on your remote...';
+    out.value = '';
+    traffic.textContent = '';
+    api('GET', '/cec/discover')
+      .then(function (r) { return r.ok ? r.json() : {}; })
+      .then(function (d) {
+        var traffic = d.traffic || [];
+        var keyMap = d.key_map || {};
+        var unmapped = [];
+        var mapped = [];
+        for (var op in keyMap) {
+          if (keyMap.hasOwnProperty(op)) {
+            mapped.push('  ' + op + ': "' + keyMap[op] + '" (already mapped)');
+          }
+        }
+        // Show recent traffic lines
+        traffic.innerHTML = traffic.map(function (t) {
+          return '<div style="margin:1px 0;font-size:0.7rem;color:#94a3b8">' + esc(t) + '</div>';
+        }).join('');
+        status.textContent = 'Discovery complete. ' + traffic.length + ' traffic lines captured.';
+        out.value = Object.keys(keyMap).length ? JSON.stringify(keyMap, null, 2) : '// No keys mapped yet. Press remote buttons, then click Discover Keys again.';
+      })
+      .catch(function () {
+        status.textContent = 'Discovery failed — is CEC_DEBUG=1 set on the bridge?';
+      });
+  }
 </script>
 
 </body>
 </html>
+

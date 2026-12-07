@@ -295,10 +295,13 @@ def toggle_mute():
             send_cec_command("tx 50:4B:%02x" % max(0, min(100, unmute_vol)))  # restore volume
 
 
-def set_action(a):
+def set_action(a, quality=None):
     global action
     with lock:
-        action = a
+        if quality:
+            action = {"action": a, "quality": quality}
+        else:
+            action = a
 
 
 def pop_action():
@@ -551,8 +554,12 @@ class Handler(BaseHTTPRequestHandler):
             with lock:
                 a = action
                 action = None
-                body = json.dumps({"vol": vol, "mute": mute, "action": a,
-                                   "power_on": power_on}).encode()
+                if isinstance(a, dict):
+                    body = json.dumps({"vol": vol, "mute": mute, "action": a.get("action"), "quality": a.get("quality"),
+                                       "power_on": power_on}).encode()
+                else:
+                    body = json.dumps({"vol": vol, "mute": mute, "action": a,
+                                       "power_on": power_on}).encode()
         else:
             # /volume: peek at action without clearing (dashboard reads this)
             with lock:
@@ -666,6 +673,80 @@ class Handler(BaseHTTPRequestHandler):
                 self._cors()
                 self.end_headers()
                 return
+            if path == "/action/quality":
+                quality = data.get("quality") if isinstance(data, dict) else None
+                if quality:
+                    set_action("quality", quality)
+                    self.send_response(204)
+                else:
+                    self.send_response(400)
+                self._cors()
+                self.end_headers()
+                return
+            if path == "/action/prefer60fps":
+                enabled = data.get("enabled") if isinstance(data, dict) else None
+                if enabled is not None:
+                    set_action("prefer60fps", enabled)
+                    self.send_response(204)
+                else:
+                    self.send_response(400)
+                self._cors()
+                self.end_headers()
+                return
+            if path == "/action/sleepTimer":
+                mode = data.get("mode") if isinstance(data, dict) else None
+                value = data.get("value") if isinstance(data, dict) else None
+                if mode:
+                    set_action("sleepTimer", {"mode": mode, "value": value})
+                    self.send_response(204)
+                else:
+                    self.send_response(400)
+                self._cors()
+                self.end_headers()
+                return
+            if path == "/action/crossfade":
+                duration = data.get("duration") if isinstance(data, dict) else None
+                if duration is not None:
+                    set_action("crossfade", duration)
+                    self.send_response(204)
+                else:
+                    self.send_response(400)
+                self._cors()
+                self.end_headers()
+                return
+            if path == "/action/lufs":
+                target = data.get("target") if isinstance(data, dict) else None
+                if target is not None:
+                    set_action("lufs", target)
+                    self.send_response(204)
+                else:
+                    self.send_response(400)
+                self._cors()
+                self.end_headers()
+                return
+            
+            if path == "/action/sponsorBlock":
+                enabled = data.get("enabled") if isinstance(data, dict) else None
+                if enabled is not None:
+                    set_action("sponsorBlock", enabled)
+                    self.send_response(204)
+                else:
+                    self.send_response(400)
+                self._cors()
+                self.end_headers()
+                return
+            
+            if path == "/action/sponsorBlockCategories":
+                categories = data.get("categories") if isinstance(data, dict) else None
+                if categories is not None:
+                    set_action("sponsorBlockCategories", categories)
+                    self.send_response(204)
+                else:
+                    self.send_response(400)
+                self._cors()
+                self.end_headers()
+                return
+            
             if path.startswith("/action/"):
                 nav = path[len("/action/"):]
                 valid = {"up","down","left","right","select","back","home","info"}

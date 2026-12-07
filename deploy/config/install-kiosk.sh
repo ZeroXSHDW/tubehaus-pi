@@ -64,9 +64,28 @@ sudo cp deploy/tubehaus-cec-volume.service /etc/systemd/system/
 sudo cp deploy/control-dashboard.service /etc/systemd/system/
 sudo cp deploy/kiosk-watchdog.service /etc/systemd/system/
 
+# Fix service files: replace 'user' with actual username and fix paths
+for svc in /etc/systemd/system/tubehaus-cec-volume.service /etc/systemd/system/tubehaus-control-dashboard.service /etc/systemd/system/tubehaus-kiosk-watchdog.service; do
+    sudo sed -i "s|^User=user$|User=$USERNAME|" "$svc"
+    sudo sed -i "s|WorkingDirectory=/home/user|WorkingDirectory=$HOME_DIR|" "$svc"
+done
+# Fix specific ExecStart paths
+sudo sed -i "s|ExecStart=/usr/bin/python3 /home/user/cec_volume.py|ExecStart=/usr/bin/python3 $HOME_DIR/cec_volume.py|" /etc/systemd/system/tubehaus-cec-volume.service
+sudo sed -i "s|ExecStart=/usr/bin/python3 /home/user/tubehaus/deploy/config/control-server.py|ExecStart=/usr/bin/python3 $HOME_DIR/control-server.py|" /etc/systemd/system/tubehaus-control-dashboard.service
+sudo sed -i "s|ExecStart=/bin/bash /home/user/tubehaus/deploy/config/kiosk_watchdog.sh|ExecStart=/bin/bash $HOME_DIR/kiosk_watchdog.sh|" /etc/systemd/system/tubehaus-kiosk-watchdog.service
+
 # Copy CEC volume bridge script to expected location
 cp cec_volume.py "$HOME_DIR/cec_volume.py"
 chmod +x "$HOME_DIR/cec_volume.py"
+
+# Copy control dashboard files
+cp deploy/config/control-server.py "$HOME_DIR/control-server.py"
+cp deploy/config/control-dashboard.html "$HOME_DIR/control-dashboard.html"
+chmod 644 "$HOME_DIR/control-server.py" "$HOME_DIR/control-dashboard.html"
+
+# Copy watchdog script
+cp deploy/config/kiosk_watchdog.sh "$HOME_DIR/kiosk_watchdog.sh"
+chmod +x "$HOME_DIR/kiosk_watchdog.sh"
 
 sudo systemctl daemon-reload
 sudo systemctl enable --now tubehaus-cec-volume.service
@@ -81,7 +100,18 @@ cp deploy/config/asoundrc "$HOME_DIR/.asoundrc"
 chmod +x "$HOME_DIR/.xinitrc"
 
 # Set the channel in xinitrc
-sed -i "s|UCtqJjb-miZrlCYrQq4iXfgQ|$CHANNEL_ID|g" "$HOME_DIR/.xinitrc"
+sed -i "s|UChazRwIaQ9lKrNhBhbTQQ9Q|$CHANNEL_ID|g" "$HOME_DIR/.xinitrc"
+
+# Copy pi-detect.sh for dynamic model detection
+cp deploy/config/pi-detect.sh "$HOME_DIR/pi-detect.sh"
+chmod +x "$HOME_DIR/pi-detect.sh"
+
+# Copy CEC discover keymap tool
+cp deploy/config/cec-discover-keymap.sh "$HOME_DIR/cec-discover-keymap.sh"
+chmod +x "$HOME_DIR/cec-discover-keymap.sh"
+
+# Copy logrotate config
+sudo cp deploy/config/logrotate.conf /etc/logrotate.d/tubehaus
 
 # ---------------------------------------------------------------- 7. HDMI audio
 log "Setting up HDMI audio..."
@@ -128,8 +158,13 @@ log "TubeHaus:        http://<pi-ip>:80"
 log "Control dashboard: http://<pi-ip>:8766"
 log "CEC bridge:      http://localhost:8765 (volume, navigation, power)"
 log ""
+log "Pi 4 specific tools installed:"
+log "  $HOME_DIR/pi-detect.sh          - Detects Pi model, HDMI output, ALSA card"
+log "  $HOME_DIR/cec-discover-keymap.sh - Maps TV remote CEC codes"
+log ""
 log "Next steps:"
 log "  1. Reboot to start X11 + Chromium kiosk automatically"
 log "  2. Or start manually: startx"
 log "  3. Edit personal preferences: ~/.config/tubehaus/preferences.env (private repo)"
+log "  4. Run cec-discover-keymap.sh to map your remote: sudo bash ~/cec-discover-keymap.sh 30"
 log "============================================="

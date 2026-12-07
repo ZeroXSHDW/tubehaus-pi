@@ -1,7 +1,19 @@
 #!/bin/sh
-# TubeHaus kiosk: X11 + openbox + chromium (kiosk, autoplay via TV mode).
+# TubeHaus Pi 4 Kiosk: X11 + openbox + chromium (kiosk, autoplay via TV mode).
 # Recovery: if chromium or X exits, the autologin getty on tty1 respawns this
 # whole session (see /home/user/.bash_profile -> startx).
+
+# Source Pi detection for model-specific settings (HDMI output, ALSA card, memory)
+PI_DETECT="/home/user/tubehaus/deploy/config/pi-detect.sh"
+[ -f "$PI_DETECT" ] && . "$PI_DETECT"
+
+# Load personal preferences (channel list, theme, quality, etc.)
+PREFS_ENV="/home/user/tubehaus-cec-tweaks/user-config/preferences.env"
+[ -f "$PREFS_ENV" ] && . "$PREFS_ENV"
+
+# Startup channel: first entry from CHANNEL_IDS, defaulting to DJ ICEK
+KIOSK_CHANNEL="${CHANNEL_IDS:-UChazRwIaQ9lKrNhBhbTQQ9Q}"
+KIOSK_CHANNEL="${KIOSK_CHANNEL%%,*}"
 
 # Disable screen blanking / DPMS
 xset s off
@@ -12,13 +24,19 @@ xset s noblank
 xsetroot -cursor_name none 2>/dev/null || true
 
 # Render at TV's native resolution with 60Hz refresh rate.
-# Query EDID first, fallback to 1080p60. This avoids scaling/stuttering from mode mismatches.
-xrandr --output HDMI-1 --mode 1920x1080 --rate 60 2>/dev/null || \
-xrandr --output HDMI-1 --mode 1280x720 --rate 60 2>/dev/null || true
+# Uses detected HDMI output from pi-detect.sh
+if [ -n "$HDMI_OUTPUT" ]; then
+    xrandr --output "$HDMI_OUTPUT" --mode 1920x1080 --rate 60 2>/dev/null || \
+    xrandr --output "$HDMI_OUTPUT" --mode 1280x720 --rate 60 2>/dev/null || true
+    
+    # Handle TV overscan: force full pixel mapping (no underscan)
+    xrandr --output "$HDMI_OUTPUT" --set "underscan" "off" 2>/dev/null || true
+    xrandr --output "$HDMI_OUTPUT" --set "underscan vborder" 0 2>/dev/null || true
+    xrandr --output "$HDMI_OUTPUT" --set "underscan hborder" 0 2>/dev/null || true
+fi
 
-# Audio: the default ALSA device is HDMI (card 1) via ~/.asoundrc.
-# vc4hdmi exposes no hardware mixer, so this is a harmless no-op there.
-amixer -c 1 sset 'PCM' 100% unmute 2>/dev/null || true
+# Audio: use detected ALSA card (vc4hdmi on Pi 4/5)
+amixer -c "$ALSA_CARD" sset 'PCM' 100% unmute 2>/dev/null || true
 
 # Start openbox window manager
 openbox-session &
@@ -30,9 +48,49 @@ openbox-session &
 # Wait for openbox to start
 sleep 2
 
-# Start chromium in kiosk mode with the main TubeHaus app in TV mode.
-# The app auto-plays the DJ ICEK channel and receives remote commands via "Send to TV".
-# We set TV mode via localStorage and auto-play the channel.
+# Pi-specific Chromium flags: under-volted / lower-RAM Pis need smaller heaps
+# and fewer compositor features. Pi 5 / 8GB can use defaults.
+CHROMIUM_EXTRA_FLAGS="--js-flags=--max-old-space-size=256"
+case "$PI_FAMILY" in
+    pi5)
+        # Pi 5: can use more memory
+        CHROMIUM_EXTRA_FLAGS="--js-flags=--max-old-space-size=512"
+        ;;
+    pi4)
+        # Pi 4 (especially under-volted / 2GB): leaner heap, disable accessibility tree
+        CHROMIUM_EXTRA_FLAGS="--js-flags=--max-old-space-size=128 --disable-renderer-accessibility"
+        ;;
+    pi3bp|pi3)
+        # Pi 3 B+ / Pi 3: 1 GB RAM, ARMv7 32-bit, VideoCore IV. Smallest heap,
+        # disable GPU compositing (VC4 is weak), drop accessibility tree.
+        CHROMIUM_EXTRA_FLAGS="--js-flags=--max-old-space-size=64 --disable-renderer-accessibility --disable-gpu-compositing --disable-software-rasterizer"
+        ;;
+    zero2w|cm4)
+        # Zero 2 W / CM4: very lean
+        CHROMIUM_EXTRA_FLAGS="--js-flags=--max-old-space-size=96 --disable-renderer-accessibility --disable-gpu-compositing"
+        ;;
+esac
+
+# Wait for CEC bridge to be ready (up to 30 seconds) so the extension can
+# connect to it immediately on boot instead of showing "offline" first.
+bridge_wait=0
+until curl -s -f http://localhost:8765/health >/dev/null 2>&1; do
+    bridge_wait=$((bridge_wait + 1))
+    if [ $bridge_wait -ge 60 ]; then
+        echo "[xinitrc] CEC bridge not ready after 30s, starting Chromium anyway"
+        break
+    fi
+    sleep 0.5
+done
+
+# Start chromium in kiosk mode. The TubeHaus AutoPlay extension autoplays the
+# DJ ICEK channel and advances to the next video. exec so that a crash ends the
+# session and getty respawns it.
+# Launch the real binary directly (not the /usr/bin/chromium wrapper): the wrapper
+# sources /etc/chromium.d/00-rpi-vars which adds --force-renderer-accessibility,
+# a continuous accessibility-tree build that wastes CPU/power on this under-volted
+# Pi. We add the wrapper's other flags (--use-angle=gles, --enable-remote-extensions)
+# ourselves and drop --force-renderer-accessibility.
 exec /usr/lib/chromium/chromium \
     --kiosk \
     --use-angle=gles \
@@ -47,14 +105,24 @@ exec /usr/lib/chromium/chromium \
     --disable-background-timer-throttling \
     --disable-renderer-backgrounding \
     --disable-device-discovery-notifications \
-    --disable-features=TranslateUI \
+    --disable-features=TranslateUI,UseSkiaRenderer \
     --disable-ipc-flooding-protection \
-    --disable-http-cache \
-    --enable-features=OverlayScrollbar \
+    --enable-gpu \
+    --ignore-gpu-blocklist \
+    --enable-gpu-rasterization \
+    --enable-oop-rasterization \
+    --enable-accelerated-video-decode \
+    --enable-accelerated-mjpeg-decode \
+    --enable-accelerated-webm-decoding \
+    --enable-gpu-memory-buffer-video-frames \
+    --enable-hardware-overlays \
+    --enable-zero-copy \
+    --remote-debugging-port=9222 \
+    $CHROMIUM_EXTRA_FLAGS \
     --force-device-scale-factor=1 \
     --start-fullscreen \
     --app=http://localhost/ \
-    --window-size=1920,1080 \
+    --window-size=1280,720 \
     --window-position=0,0 \
     --autoplay-policy=no-user-gesture-required \
     --load-extension=/home/user/tubehaus_ext \
@@ -65,15 +133,5 @@ exec /usr/lib/chromium/chromium \
     --disable-domain-reliability \
     --disable-client-side-phishing-detection \
     --check-for-update-interval=31536000 \
-    --disk-cache-size=33554432 \
-    --media-cache-size=100663296 \
-    --renderer-process-limit=1 \
-    --js-flags="--max-old-space-size=128" \
-    --enable-zero-copy \
-    --use-gl=egl \
-    --enable-gpu-rasterization \
-    --enable-native-gpu-memory-buffers \
-    --use-angle=gles \
-    --alsa-output-device=hw:1,0 \
-    --enable-audio-service-sandbox \
-    --allow-autoplay-with-sound
+    --disk-cache-size=104857600 \
+    --renderer-process-limit=1 --app=http://localhost/channel/$KIOSK_CHANNEL
