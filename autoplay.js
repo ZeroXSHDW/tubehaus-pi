@@ -10,12 +10,67 @@
   'use strict';
 
   // Playlist of channels to autoplay, in order. Add private / public channel IDs here.
+  // The very best EDM live sets across every subgenre:
+  // Cercle, Boiler Room, Insomniac, Tomorrowland, Awakenings, UKF Drum & Bass,
+  // UKF Dubstep, Anjunadeep, Mixmag, Monstercat, MrSuicideSheep, UMF TV,
+  // Spinnin' Records, Armada Music TV, Above & Beyond, Anjunabeats, DJ Mag,
+  // Hospital Records, Defected Records, Dirtybird, Fabric London, Dekmantel,
+  // DGTL, NTS Radio, Resident Advisor, elrow, Hï Ibiza, Ushuaïa Ibiza,
+  // then DJ ICEKTV.
   var CHANNEL_IDS = [
-    'UCtqJjb-miZrlCYrQq4iXfgQ', // @DJICEKTV (default / private channel)
+    'UCPKT_csvP72boVX0XrMtagQ',   // Cercle (@cercle) — cinematic EDM live sets
+    'UCGBpxWJr9FNOcFYA5GkKrMg',   // Boiler Room (@boilerroom) — club & rave sets
+    'UCr45VhwCBYwMfdN-gz7W_OA',   // Insomniac (@insomniac) — EDC festival full sets
+    'UCsN8M73DMWa8SPp5o_0IAQQ',   // Tomorrowland (@tomorrowland) — mainstage festival sets
+    'UCV6qd2kF9ShJj_vaej6AJ9Q',   // Awakenings (@awakeningsevent) — techno festival sets
+    'UCr8oc-LOaApCXWLjL7vdsgw',   // UKF Drum & Bass (@ukfdrumandbass) — DnB/bass
+    'UCfLFTP1uTuIizynWsZq2nkQ',   // UKF Dubstep (@ukfdubstep) — dubstep
+    'UCbDgBFAketcO26wz-pR6OKA',   // Anjunadeep (@anjunadeep) — deep melodic house
+    'UCQdCIrTpkhEH5Z8KPsn7NvQ',   // Mixmag (@mixmag) — The Lab live sets
+    'UCJ6td3C9QlPO9O_J5dF4ZzA',   // Monstercat (@Monstercat) — label showcase sets
+    'UC5nc_ZtjKW1htCVZVRxlQAQ',   // MrSuicideSheep (@MrSuicideSheep) — melodic/chill electronic
+    'UCX9fOfRkHANZM8iFWhMSpNg',   // UMF TV (@umftv) — Ultra Music Festival live sets
+    'UCpDJl2EmP7Oh90Vylx0dZtA',   // Spinnin' Records (@spinninrecords) — dance label, 32M subs
+    'UCGZXYc32ri4D0gSLPf2pZXQ',   // Armada Music TV (@armadamusictv) — 5.5M subs dance label
+    'UCVE-ybBDg3UHSUylEVdPAsw',   // Above & Beyond (@aboveandbeyond) — trance live sets
+    'UCC1qRH2kSGu7AzBwqEPVnjg',   // Anjunabeats (@anjunabeats) — trance label sets
+    'UCJEKlziKdxoos1qbptjGgLg',   // DJ Mag (@djmag) — HQ DJ sets
+    'UCw49uOTAJjGUdoAeUcp7tOg',   // Hospital Records (@hospitalrecords) — DnB label sets
+    'UCnOxaDXBiBXg9Nn9hKWu6aw',   // Defected Records (@DefectedMusic) — house
+    'UCD7UAd18FFkcJ22wxNNwq7A',   // Dirtybird (@dirtybirdrecords) — house/techno
+    'UCEpSQWHN-ZBcT6n4_paHO_A',   // Fabric London (@fabriclondonEC1) — techno club
+    'UCtUI3CJsQazs3WAaEE3ce9w',   // Dekmantel (@dkmntl) — techno festival full sets
+    'UCXAuu4lli9oBgKZVGapNvBw',   // DGTL Festival (@DGTLfestival) — festival full sets
+    'UCmqKuYoZCI7D6FQzDv5nKNw',   // NTS Radio (@NTSLIVEUK) — eclectic electronic radio
+    'UCDHvlud7Hf86FxFsogrBcMg',   // Resident Advisor (@ResidentAdvisor) — underground electronic
+    'UCDxMwHtvoQ2WzfgbpHdN5dQ',   // elrow (@elrowofficial) — Ibiza party brand
+    'UC072CZUvhdCg6Dsdvc18NkQ',   // Hï Ibiza (@hiibizaofficial) — world's #1 club
+    'UCgE_8JCb1dsweUxuCOW96Pg',   // Ushuaïa Ibiza (@ushuaiaibiza) — iconic open-air
+    'UCtqJjb-miZrlCYrQq4iXfgQ',   // @DJICEKTV (default / private channel)
+    'UCalCDSmZAYD73tqVZ4l8yJg',   // A State Of Trance (@asot) — Armin van Buuren trance
+    'UCuCFbUOszL3QkYVUWZzKH8Q',   // Musical Freedom (@tiesto) — Tiësto
+    'UCYEK6xds6eo-3tr4xRdflmQ',   // deadmau5 — tech-house/EDM
+    'UCpm-eB6U_qtPYYQC7kjlNIA',   // CamelPhat — melodic techno
+    'UC6iin46o7SrAsnl9ig__vlw',   // RÜFÜS DU SOL — live electronic
+    'UCozj7uHtfr48i6yX6vkJzsA',   // This Never Happened (@lane8) — deep house
+    'UC7RZ3YtxzlR61_3kfjdolAA',   // Creamfields — festival full sets
+    'UCrj3oAIA8BijBvjlT93JSIA',   // Jamie Jones / Paradise — house
+    'UCLhuQUWhj-COLxc8gFWQl3A',   // ANTS / United Ants — Ibiza tech house
+    'UClJz6TjG4c3_XymRzJTm4aQ',   // Adam Beyer / Drumcode — techno
+    'UCB-7IEpKGIdXkgGUObE5D5A',   // STMPD RCRDS (@stmpdrcrds) — Martin Garrix label
+    'UC8nidfOKkcgpO6tfc9OSdBQ',   // OWSLA (@owsla) — Skrillex label
+    'UCOjTxt7xBAjh1NraToYYlog',   // Eric Prydz (@ericprydz) — progressive house / Pryda
+    'UCH3RGiX9bimOPwQmEgrMAtg',   // Afterlife (@afterlifeofc) — Tale Of Us label
+    'UCywgIB7Wd2woy5se8ReOpmw',   // Mad Decent (@maddecent) — Diplo label
+    'UCrUT57KGEzrCrmLb4PRgluw',   // Dim Mak (@dimmak) — Steve Aoki label
+    'UCnhHe0_bk_1_0So41vsZvWw',   // Revealed Music (@Revealedrec) — Hardwell label
+    'UC8y7Xa0E1Lo6PnVsu2KJbOA',   // Don Diablo (@DonDiablo) — future house
+    'UC-EVnno6x6-aAG6g1ZVoN3A',   // Oliver Heldens (@OliverHeldens) — future house
+    'UCmKm7HJdOfkWLyml-fzKlVg',   // Afrojack (@Afrojack) — house/big room
   ];
   var START_CHANNEL = 0;              // index into CHANNEL_IDS to begin with
   var MAX_AGE = 1 * 60 * 60 * 1000;   // refresh full catalogue every 1 h
-  var CHANNEL_ROTATE_VIDEOS = 10;     // auto-switch channel after N videos (0 = disabled)
+  var CHANNEL_ROTATE_VIDEOS = 8;     // auto-switch channel after N videos (plays all channels in rotation)
   var CHANNEL_ROTATE_MINUTES = 0;     // auto-switch channel after T minutes (0 = disabled)
   var HISTORY_SIZE = 50;              // recent videos to avoid repeating
   var AUTO_STANDBY_MINUTES = 0;       // auto TV standby after N min of no remote activity (0 = disabled)
