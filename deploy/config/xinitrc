@@ -1,5 +1,5 @@
 #!/bin/sh
-# TubeHaus Pi 4 Kiosk: X11 + openbox + chromium (kiosk, autoplay via TV mode).
+# TubeHaus Pi Kiosk: X11 + openbox + chromium (kiosk, autoplay via TV mode).
 # Recovery: if chromium or X exits, the autologin getty on tty1 respawns this
 # whole session (see /home/user/.bash_profile -> startx).
 
@@ -36,7 +36,35 @@ if [ -n "$HDMI_OUTPUT" ]; then
 fi
 
 # Audio: use detected ALSA card (vc4hdmi on Pi 4/5)
-amixer -c "$ALSA_CARD" sset 'PCM' 100% unmute 2>/dev/null || true
+# Try multiple mixer controls since different Pis expose different names
+setup_audio() {
+    local card="$1"
+    # Common mixer controls for HDMI audio on Pi
+    for ctrl in 'PCM' 'Speaker' 'HDMI' 'Master' 'Playback' 'Digital'; do
+        amixer -c "$card" sset "$ctrl" 100% unmute 2>/dev/null && break
+    done
+    # Also try numeric controls (0 = first control)
+    amixer -c "$card" cset numid=1 100% 2>/dev/null || true
+    amixer -c "$card" cset numid=2 100% 2>/dev/null || true
+    amixer -c "$card" cset numid=3 100% 2>/dev/null || true
+}
+setup_audio "$ALSA_CARD"
+
+# Verify audio is working
+if ! amixer -c "$ALSA_CARD" sget 'PCM' 2>/dev/null | grep -q "100%"; then
+    echo "[xinitrc] Warning: Audio may not be at full volume, trying alternatives..."
+    # Try card 0 and 1
+    for c in 0 1 2 3; do
+        [ "$c" = "$ALSA_CARD" ] && continue
+        if amixer -c "$c" sget 'PCM' 2>/dev/null | grep -q "100%"; then
+            echo "[xinitrc] Found working audio on card $c, switching..."
+            ALSA_CARD="$c"
+            export ALSA_CARD
+            setup_audio "$c"
+            break
+        fi
+    done
+fi
 
 # Start openbox window manager
 openbox-session &
@@ -60,16 +88,41 @@ case "$PI_FAMILY" in
         # Pi 4 (especially under-volted / 2GB): leaner heap, disable accessibility tree
         CHROMIUM_EXTRA_FLAGS="--js-flags=--max-old-space-size=128 --disable-renderer-accessibility"
         ;;
-    pi3bp|pi3)
+    pi3bp|pi3b|pi3)
         # Pi 3 B+ / Pi 3: 1 GB RAM, ARMv7 32-bit, VideoCore IV. Smallest heap,
         # disable GPU compositing (VC4 is weak), drop accessibility tree.
         CHROMIUM_EXTRA_FLAGS="--js-flags=--max-old-space-size=64 --disable-renderer-accessibility --disable-gpu-compositing --disable-software-rasterizer"
         ;;
-    zero2w|cm4)
-        # Zero 2 W / CM4: very lean
+    pi3ap|piap)
+        # Pi 3 A+ / Pi A+: even less RAM, very lean
+        CHROMIUM_EXTRA_FLAGS="--js-flags=--max-old-space-size=48 --disable-renderer-accessibility --disable-gpu-compositing --disable-software-rasterizer"
+        ;;
+    zero2w)
+        # Zero 2 W: very lean
         CHROMIUM_EXTRA_FLAGS="--js-flags=--max-old-space-size=96 --disable-renderer-accessibility --disable-gpu-compositing"
         ;;
+    zerow|zero)
+        # Zero W / Zero: extremely limited
+        CHROMIUM_EXTRA_FLAGS="--js-flags=--max-old-space-size=32 --disable-renderer-accessibility --disable-gpu-compositing --disable-software-rasterizer"
+        ;;
+    cm4)
+        # CM4: similar to Pi 4
+        CHROMIUM_EXTRA_FLAGS="--js-flags=--max-old-space-size=128 --disable-renderer-accessibility"
+        ;;
+    cm5)
+        # CM5: similar to Pi 5
+        CHROMIUM_EXTRA_FLAGS="--js-flags=--max-old-space-size=512"
+        ;;
+    cm3p|cm3)
+        # CM3+ / CM3: similar to Pi 3
+        CHROMIUM_EXTRA_FLAGS="--js-flags=--max-old-space-size=64 --disable-renderer-accessibility --disable-gpu-compositing --disable-software-rasterizer"
+        ;;
 esac
+
+# Override with prefs if set
+if [ -n "$CHROMIUM_HEAP" ]; then
+    CHROMIUM_EXTRA_FLAGS="--js-flags=--max-old-space-size=$CHROMIUM_HEAP"
+fi
 
 # Wait for CEC bridge to be ready (up to 30 seconds) so the extension can
 # connect to it immediately on boot instead of showing "offline" first.
@@ -122,7 +175,7 @@ exec /usr/lib/chromium/chromium \
     --force-device-scale-factor=1 \
     --start-fullscreen \
     --app=http://localhost/ \
-    --window-size=1280,720 \
+    --window-size=1920,1080 \
     --window-position=0,0 \
     --autoplay-policy=no-user-gesture-required \
     --load-extension=/home/user/tubehaus_ext \
@@ -134,4 +187,4 @@ exec /usr/lib/chromium/chromium \
     --disable-client-side-phishing-detection \
     --check-for-update-interval=31536000 \
     --disk-cache-size=104857600 \
-    --renderer-process-limit=1 --app=http://localhost/
+    --renderer-process-limit=1

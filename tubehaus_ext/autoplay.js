@@ -9,14 +9,9 @@
 (function () {
   'use strict';
 
-  // Playlist of channels to autoplay, in order. Add private / public channel IDs here.
-  // The very best EDM live sets across every subgenre:
-  // Cercle, Boiler Room, Insomniac, Tomorrowland, Awakenings, UKF Drum & Bass,
-  // UKF Dubstep, Anjunadeep, Mixmag, Monstercat, MrSuicideSheep, UMF TV,
-  // Spinnin' Records, Armada Music TV, Above & Beyond, Anjunabeats, DJ Mag,
-  // Hospital Records, Defected Records, Dirtybird, Fabric London, Dekmantel,
-  // DGTL, NTS Radio, Resident Advisor, elrow, Hï Ibiza, Ushuaïa Ibiza,
-  // then DJ ICEKTV.
+  // ============================================================
+  // Configuration (can be overridden by preferences.env via yt.settings)
+  // ============================================================
   var CHANNEL_IDS = [
     'UCPKT_csvP72boVX0XrMtagQ',   // Cercle (@cercle) — cinematic EDM live sets
     'UCGBpxWJr9FNOcFYA5GkKrMg',   // Boiler Room (@boilerroom) — club & rave sets
@@ -68,19 +63,29 @@
     'UC-EVnno6x6-aAG6g1ZVoN3A',   // Oliver Heldens (@OliverHeldens) — future house
     'UCmKm7HJdOfkWLyml-fzKlVg',   // Afrojack (@Afrojack) — house/big room
   ];
-  var START_CHANNEL = 0;              // index into CHANNEL_IDS to begin with
-  var MAX_AGE = 1 * 60 * 60 * 1000;   // refresh full catalogue every 1 h
-  var CHANNEL_ROTATE_VIDEOS = 8;     // auto-switch channel after N videos (plays all channels in rotation)
-  var CHANNEL_ROTATE_MINUTES = 0;     // auto-switch channel after T minutes (0 = disabled)
-  var HISTORY_SIZE = 50;              // recent videos to avoid repeating
-  var AUTO_STANDBY_MINUTES = 0;       // auto TV standby after N min of no remote activity (0 = disabled)
+  var START_CHANNEL = 0;
+  var MAX_AGE = 1 * 60 * 60 * 1000;       // refresh full catalogue every 1 h
+  var CHANNEL_ROTATE_VIDEOS = 8;           // auto-switch channel after N videos
+  var CHANNEL_ROTATE_MINUTES = 0;          // auto-switch channel after T minutes (0 = disabled)
+  var HISTORY_SIZE = 50;                   // recent videos to avoid repeating
+  var AUTO_STANDBY_MINUTES = 0;            // auto TV standby after N min of no remote activity (0 = disabled)
+  var STALL_THRESHOLD_MS = 6000;           // stall before skipping
+  var BUFFERING_THRESHOLD_MS = 5000;       // buffering before skipping
+  var NUDGE_THRESHOLD_MS = 3000;           // nudge play after stall
+  var VIDEO_LOAD_TIMEOUT_MS = 10000;       // reload if no video element found
+  var MAX_PREFETCH_LINKS = 5;              // max prefetch links to keep
+  var CEC_BRIDGE_URL = 'http://localhost:8765';
+  var API_BASE_URL = '/api/v1';
 
-  var queue = [];      // current channel's queue [{id, views}] sorted by views desc
-  var qi = 0;          // current index into current channel's queue
-  var idSet = {};      // membership test: only this channel's ids
+  // ============================================================
+  // State
+  // ============================================================
+  var queue = [];           // current channel's queue [{id, views}] sorted by views desc
+  var qi = 0;               // current index into current channel's queue
+  var idSet = {};           // membership test: only this channel's ids
   var channelIdx = START_CHANNEL;
-  var videosOnChannel = 0;   // videos played on current channel this rotation
-  var channelSince = Date.now(); // when current channel started
+  var videosOnChannel = 0;  // videos played on current channel this rotation
+  var channelSince = Date.now();
   var lastEnded = false;
   var lastAdvance = 0;
   var lastSkip = 0;
@@ -91,13 +96,29 @@
   var stallNudged = false;
   var kioskVol = 0.8;
   var kioskMute = false;
-  var history = [];          // recently played video ids
-  var nowPlaying = null;     // {id, title, channel, startedAt}
-  var lastRemoteActivity = Date.now(); // for auto-standby
+  var history = [];         // recently played video ids
+  var nowPlaying = null;    // {id, title, channel, startedAt}
+  var lastRemoteActivity = Date.now();
+  var prefetchedIds = [];   // track prefetch links for cleanup
+  var fetchInProgress = false;
+  var checkInterval = null;
+  var volumePollInterval = null;
+  var cecSyncInterval = null;
+  var nowPlayingSyncInterval = null;
+  var reloadTimer = null;
+
+  // ============================================================
+  // Helpers
+  // ============================================================
+  function log() {
+    var args = Array.prototype.slice.call(arguments);
+    args.unshift('[TubeHaus-Autoplay]');
+    console.log.apply(console, args);
+  }
 
   function channelId() { return CHANNEL_IDS[channelIdx] || CHANNEL_IDS[0]; }
   function channelPath() { return '/channel/' + channelId(); }
-  function apiUrl() { return '/api/v1/channels/' + channelId(); }
+  function apiUrl() { return API_BASE_URL + '/channels/' + channelId(); }
 
   function qKey() { return 'th_queue:' + channelId(); }
   function qiKey() { return 'th_qi:' + channelId(); }
@@ -117,6 +138,12 @@
       var m = src.match(/\/vi\/([^\/]+)\//) || src.match(/[?&]v=([^&]+)/);
       if (m) return m[1];
     }
+    // Also check ytInitialData
+    try {
+      if (window.ytInitialData && window.ytInitialData.videoDetails && window.ytInitialData.videoDetails.videoId) {
+        return window.ytInitialData.videoDetails.videoId;
+      }
+    } catch (e) {}
     return null;
   }
 
@@ -139,7 +166,9 @@
       localStorage.setItem('th_voc', String(videosOnChannel));
       localStorage.setItem('th_cs', String(channelSince));
       localStorage.setItem('th_lra', String(lastRemoteActivity));
-    } catch (e) {}
+    } catch (e) {
+      log('Save failed:', e);
+    }
   }
 
   function loadStored() {
@@ -161,7 +190,9 @@
         rebuildSet();
         return Date.now() - ts < MAX_AGE;
       }
-    } catch (e) {}
+    } catch (e) {
+      log('Load stored failed:', e);
+    }
     return false;
   }
 
@@ -177,6 +208,7 @@
     if (history.length > HISTORY_SIZE) history = history.slice(0, HISTORY_SIZE);
     save();
   }
+
   function inHistory(id) { return history.indexOf(id) >= 0; }
 
   function advanceChannel() {
@@ -193,16 +225,34 @@
     return false;
   }
 
+  // ============================================================
+  // Queue fetching with better error handling
+  // ============================================================
   function fetchQueue(cb) {
+    if (fetchInProgress) return;
+    fetchInProgress = true;
+
     function views(v) { try { return parseInt(v.viewCount || 0, 10) || 0; } catch (e) { return 0; } }
     var all = [], pages = 0, MAX_PAGES = 60;
+    var retryCount = 0;
+    var maxRetries = 3;
+
     function page(url, retry) {
       fetch(url, { cache: 'no-cache' })
         .then(function (r) {
-          if (r.status === 429 && !retry) { setTimeout(function () { page(url, true); }, 3000); return; }
+          if (r.status === 429 && !retry) {
+            retryCount++;
+            if (retryCount <= maxRetries) {
+              log('Rate limited, retrying in 3s (attempt ' + retryCount + '/' + maxRetries + ')');
+              setTimeout(function () { page(url, true); }, 3000);
+              return;
+            }
+          }
+          if (!r.ok) throw new Error('HTTP ' + r.status);
           return r.json();
         })
         .then(function (d) {
+          if (!d) return;
           var vids = (d && (d.videos || d.latestVideos)) || [];
           vids = vids.filter(function (v) { return v && v.videoId; });
           all = all.concat(vids);
@@ -214,9 +264,15 @@
             finish();
           }
         })
-        .catch(function () { finish(); });
+        .catch(function (err) {
+          log('Fetch page error:', err);
+          finish();
+        });
     }
+
     function finish() {
+      fetchInProgress = false;
+      retryCount = 0;
       all = all.filter(function (v) { return v && v.videoId; })
                .sort(function (a, b) { return views(b) - views(a); });
       if (all.length) {
@@ -224,12 +280,19 @@
         if (qi >= queue.length) qi = 0;
         rebuildSet();
         save();
+        log('Queue loaded: ' + queue.length + ' videos for channel ' + channelId());
+      } else {
+        log('No videos found for channel ' + channelId());
       }
       cb && cb();
     }
+
     page(apiUrl() + '/videos');
   }
 
+  // ============================================================
+  // Navigation
+  // ============================================================
   function nav(href) {
     location.replace(href);
   }
@@ -245,7 +308,7 @@
 
   function switchInputToPi() {
     try {
-      fetch('http://localhost:8765/input/switch', { method: 'POST', cache: 'no-store' }).catch(function () {});
+      fetch(CEC_BRIDGE_URL + '/input/switch', { method: 'POST', cache: 'no-store' }).catch(function () {});
     } catch (e) {}
   }
 
@@ -259,27 +322,45 @@
     goIndex(0);
   }
 
-  var prefetchedId = null;
+  // ============================================================
+  // Prefetch with cleanup
+  // ============================================================
   function prefetchNext() {
     try {
       var ni = (qi + 1) % queue.length;
       var nid = queue[ni] && queue[ni].id;
-      if (!nid || nid === prefetchedId) return;
-      prefetchedId = nid;
+      if (!nid || prefetchedIds.indexOf(nid) >= 0) return;
+      
+      // Cleanup old prefetch links
+      while (prefetchedIds.length >= MAX_PREFETCH_LINKS) {
+        var oldId = prefetchedIds.shift();
+        var oldLink = document.querySelector('link[rel="prefetch"][href*="' + oldId + '"]');
+        if (oldLink && oldLink.parentNode) oldLink.parentNode.removeChild(oldLink);
+      }
+      
+      prefetchedIds.push(nid);
       var l = document.createElement('link');
       l.rel = 'prefetch';
       l.href = '/watch?v=' + nid;
       l.as = 'document';
       (document.head || document.documentElement).appendChild(l);
-    } catch (e) {}
+    } catch (e) {
+      log('Prefetch error:', e);
+    }
   }
 
+  // ============================================================
+  // Audio enforcement
+  // ============================================================
   function enforceAudio(v) {
     if (!v) return;
     if (v.muted !== kioskMute) v.muted = kioskMute;
     if (Math.abs(v.volume - kioskVol) > 0.01) v.volume = kioskVol;
   }
 
+  // ============================================================
+  // OSD
+  // ============================================================
   var osdEl = null, osdTimer = null;
   function showOSD(text, sub) {
     try {
@@ -305,6 +386,9 @@
   }
   function esc(s) { return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
 
+  // ============================================================
+  // Now playing
+  // ============================================================
   function updateNowPlaying(id, title, channel) {
     nowPlaying = { id: id, title: title || '', channel: channel || channelId(), startedAt: Date.now() };
   }
@@ -329,6 +413,9 @@
     };
   }
 
+  // ============================================================
+  // Remote activity & standby
+  // ============================================================
   function noteRemoteActivity() {
     lastRemoteActivity = Date.now();
     save();
@@ -339,14 +426,17 @@
     var idle = Date.now() - lastRemoteActivity;
     if (idle >= AUTO_STANDBY_MINUTES * 60000) {
       try {
-        fetch('http://localhost:8765/power/off', { method: 'POST', cache: 'no-store' }).catch(function () {});
+        fetch(CEC_BRIDGE_URL + '/power/off', { method: 'POST', cache: 'no-store' }).catch(function () {});
       } catch (e) {}
     }
   }
 
+  // ============================================================
+  // CEC bridge polling
+  // ============================================================
   function pollVolume() {
     try {
-      fetch('http://localhost:8765/volume', { cache: 'no-store' })
+      fetch(CEC_BRIDGE_URL + '/volume', { cache: 'no-store' })
         .then(function (r) { return r.json(); })
         .then(function (d) {
           var nv = (typeof d.vol === 'number') ? Math.max(0, Math.min(1, d.vol / 100)) : kioskVol;
@@ -374,28 +464,15 @@
           }
           checkAutoStandby();
         })
-        .catch(function () {});
-    } catch (e) {}
+        .catch(function (err) { log('Poll volume error:', err); });
+    } catch (e) { log('Poll volume exception:', e); }
   }
 
   function dispatchKey(key) {
     try {
-      var ev = new KeyboardEvent("keydown", {
-        key: key,
-        code: key,
-        bubbles: true,
-        cancelable: true,
-        view: window
-      });
+      var ev = new KeyboardEvent("keydown", { key: key, code: key, bubbles: true, cancelable: true, view: window });
       document.dispatchEvent(ev);
-      // Also send keyup so some UI elements register the full press
-      var ev2 = new KeyboardEvent("keyup", {
-        key: key,
-        code: key,
-        bubbles: true,
-        cancelable: true,
-        view: window
-      });
+      var ev2 = new KeyboardEvent("keyup", { key: key, code: key, bubbles: true, cancelable: true, view: window });
       document.dispatchEvent(ev2);
     } catch (e) {}
   }
@@ -415,9 +492,8 @@
       var nv = typeof s.volume === 'number' ? Math.max(0, Math.min(1, s.volume)) : kioskVol;
       var nm = !!s.muted;
       if (Math.abs(nv - kioskVol) > 0.02 || nm !== kioskMute) {
-        fetch('http://localhost:8765/volume/set', {
-          method: 'POST',
-          cache: 'no-store',
+        fetch(CEC_BRIDGE_URL + '/volume/set', {
+          method: 'POST', cache: 'no-store',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ vol: Math.round(nv * 100), mute: nm })
         }).catch(function () {});
@@ -429,27 +505,18 @@
     try {
       var np = getNowPlaying();
       if (np) {
-        fetch('http://localhost:8765/now-playing', {
-          method: 'POST',
-          cache: 'no-store',
+        fetch(CEC_BRIDGE_URL + '/now-playing', {
+          method: 'POST', cache: 'no-store',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            id: np.id,
-            title: np.title,
-            channel: np.channel,
-            startedAt: np.startedAt,
-            currentTime: np.currentTime,
-            duration: np.duration,
-            paused: np.paused,
-            muted: np.muted,
-            volume: np.volume,
-            readyState: np.readyState
-          })
+          body: JSON.stringify(np)
         }).catch(function () {});
       }
     } catch (e) {}
   }
 
+  // ============================================================
+  // Player settings
+  // ============================================================
   function applySettings() {
     try {
       var s = JSON.parse(localStorage.getItem('yt.settings') || '{}');
@@ -494,6 +561,9 @@
     } catch (e) {}
   }
 
+  // ============================================================
+  // Playback control
+  // ============================================================
   function advance() {
     var now = Date.now();
     if (now - lastAdvance < 4000) return;
@@ -529,6 +599,9 @@
     }
   }
 
+  // ============================================================
+  // Main check loop
+  // ============================================================
   function check() {
     injectFullscreenStyle();
     if (!queue.length) {
@@ -542,7 +615,7 @@
     if (isWatchPage()) {
       if (id && !idSet[id]) { goIndex(qi); return; }
 
-        if (id !== lastVidId) {
+      if (id !== lastVidId) {
         lastVidId = id;
         lastTime = -1;
         lastProgress = Date.now();
@@ -564,7 +637,7 @@
       var v = findVideo();
       if (!v) {
         if (!watchNoVideoSince) watchNoVideoSince = Date.now();
-        if (Date.now() - watchNoVideoSince > 10000) { location.reload(); return; }
+        if (Date.now() - watchNoVideoSince > VIDEO_LOAD_TIMEOUT_MS) { location.reload(); return; }
         setTimeout(check, 1500); return;
       }
       watchNoVideoSince = 0;
@@ -597,13 +670,13 @@
         var stalled = Date.now() - lastProgress;
         var buffering = v.readyState < 3;
         if (buffering) {
-          if (stalled > 5000) skipNext();
-        } else if (stalled > 3000 && !stallNudged) {
+          if (stalled > BUFFERING_THRESHOLD_MS) skipNext();
+        } else if (stalled > NUDGE_THRESHOLD_MS && !stallNudged) {
           stallNudged = true;
           lastProgress = Date.now();
           var np = v.play();
           if (np && np.catch) np.catch(function () {});
-        } else if (stalled > 6000) {
+        } else if (stalled > STALL_THRESHOLD_MS) {
           skipNext();
         }
       }
@@ -615,6 +688,9 @@
     goIndex(0);
   }
 
+  // ============================================================
+  // Keyboard shortcuts
+  // ============================================================
   function handleKey(e) {
     var k = e.key;
     if (/^[1-9]$/.test(k) && !e.ctrlKey && !e.altKey && !e.metaKey) {
@@ -688,23 +764,59 @@
     } catch (e) {}
   }
 
-  applySettings();
-  injectFullscreenStyle();
-  loadStored();
-  setTimeout(check, 1500);
-  setInterval(check, 1500);
-  setInterval(pollVolume, 3000);
-  setInterval(syncVolumeToCEC, 5000);
-  setInterval(syncNowPlayingToCEC, 5000);
-  addEventListener('keydown', handleKey);
-  function backgroundFetch() {
-    if (!queue.length) fetchQueue();
-    setInterval(function () { fetchQueue(); }, MAX_AGE);
+  // ============================================================
+  // Initialization
+  // ============================================================
+  function init() {
+    log('Initializing TubeHaus Autoplay v2');
+    applySettings();
+    injectFullscreenStyle();
+    
+    // Load config from yt.settings if available
+    try {
+      var s = JSON.parse(localStorage.getItem('yt.settings') || '{}');
+      if (s.kioskVol !== undefined) kioskVol = s.kioskVol;
+      if (s.kioskMute !== undefined) kioskMute = s.kioskMute;
+    } catch (e) {}
+
+    loadStored();
+    
+    // Initial check
+    setTimeout(check, 1500);
+    
+    // Periodic checks
+    checkInterval = setInterval(check, 1500);
+    volumePollInterval = setInterval(pollVolume, 3000);
+    cecSyncInterval = setInterval(syncVolumeToCEC, 5000);
+    nowPlayingSyncInterval = setInterval(syncNowPlayingToCEC, 5000);
+    
+    addEventListener('keydown', handleKey);
+    
+    // Background queue refresh
+    function backgroundFetch() {
+      if (!queue.length) fetchQueue();
+      setInterval(function () { fetchQueue(); }, MAX_AGE);
+    }
+    if (window.requestIdleCallback) requestIdleCallback(backgroundFetch, { timeout: 3000 });
+    else setTimeout(backgroundFetch, 3000);
+
+    addEventListener('load', function () { setTimeout(check, 1000); });
+
+    // Auto-reload after 1 hour to prevent memory leaks
+    reloadTimer = setTimeout(function () { location.reload(); }, 60 * 60 * 1000);
+    
+    log('Autoplay initialized');
   }
-  if (window.requestIdleCallback) requestIdleCallback(backgroundFetch, { timeout: 3000 });
-  else setTimeout(backgroundFetch, 3000);
 
-  addEventListener('load', function () { setTimeout(check, 1000); });
+  // Cleanup on unload
+  window.addEventListener('beforeunload', function() {
+    if (checkInterval) clearInterval(checkInterval);
+    if (volumePollInterval) clearInterval(volumePollInterval);
+    if (cecSyncInterval) clearInterval(cecSyncInterval);
+    if (nowPlayingSyncInterval) clearInterval(nowPlayingSyncInterval);
+    if (reloadTimer) clearTimeout(reloadTimer);
+  });
 
-  setTimeout(function () { location.reload(); }, 60 * 60 * 1000);
+  // Start
+  init();
 })();
