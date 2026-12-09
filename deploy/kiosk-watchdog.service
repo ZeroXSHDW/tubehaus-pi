@@ -1,7 +1,9 @@
 [Unit]
 Description=TubeHaus Kiosk Watchdog
+Documentation=https://github.com/ZeroXSHDW/tubehaus-cec-tweaks
 After=network-online.target tubehaus-cec-volume.service
-Wants=network-online.target
+Wants=network-online.target tubehaus-cec-volume.service
+Requires=tubehaus-cec-volume.service
 
 [Service]
 Type=simple
@@ -13,8 +15,45 @@ RestartSec=15
 StandardOutput=journal
 StandardError=journal
 
+# Security hardening
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/home/user/kiosk_watchdog.log /home/user/kiosk_watchdog.log.jsonl /home/user/.kiosk_volume /home/user/cec_volume.log
+
 # Watchdog needs access to audio devices, X11, and systemctl for restarts
-SupplementaryGroups=video render
+SupplementaryGroups=video render audio
+DeviceAllow=/dev/cec0 rw
+DeviceAllow=/dev/snd/* rw
+DeviceAllow=/dev/dri/* rw
+
+# Resource limits
+MemoryLimit=512M
+CPUQuota=80%
+
+# Environment variables for configuration
+Environment=CHECK_INTERVAL=5
+Environment=AUDIO_FROZEN_THRESHOLD=60
+Environment=VIDEO_FROZEN_THRESHOLD=60
+Environment=CHROMIUM_MEM_WARN_MB=800
+Environment=CHROMIUM_MEM_CRITICAL_MB=1000
+Environment=THERMAL_WARN=70000
+Environment=THERMAL_THROTTLE=75000
+Environment=THERMAL_CRITICAL=80000
+Environment=DISK_WARN_GB=1
+Environment=CEC_CHECK_INTERVAL=30
+Environment=NETWORK_CHECK_INTERVAL=30
+Environment=LOG_FILE=/home/user/kiosk_watchdog.log
+Environment=LOG_MAX_MB=5
+Environment=PI_DETECT_SCRIPT=/home/user/tubehaus/deploy/config/pi-detect.sh
+Environment=PREFS_ENV=/home/user/tubehaus-cec-tweaks/user-config/preferences.env
+Environment=CEC_BRIDGE_URL=http://localhost:8765
+Environment=TUBEHAUS_URL=http://localhost
+
+# Watchdog timeout (systemd will restart if watchdog doesn't ping)
+WatchdogSec=120
+NotifyAccess=main
 
 [Install]
 WantedBy=multi-user.target

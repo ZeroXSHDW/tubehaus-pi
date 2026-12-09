@@ -1,7 +1,8 @@
 [Unit]
 Description=TubeHaus Control Dashboard Server
+Documentation=https://github.com/ZeroXSHDW/tubehaus-cec-tweaks
 After=network-online.target tubehaus-cec-volume.service
-Wants=network-online.target
+Wants=network-online.target tubehaus-cec-volume.service
 
 [Service]
 Type=simple
@@ -13,8 +14,22 @@ RestartSec=10
 StandardOutput=journal
 StandardError=journal
 
+# Security hardening
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/home/user/control-dashboard.html
+
 # Dashboard binds to 0.0.0.0:8766 so it's reachable from other devices on the LAN
-Environment="CONTROL_PORT=8766"
+Environment=CONTROL_PORT=8766
+
+# Resource limits
+MemoryLimit=128M
+CPUQuota=20%
+
+# Health check
+ExecStartPost=/bin/sh -c 'sleep 5 && curl -f http://localhost:8766/health || exit 1'
 
 [Install]
 WantedBy=multi-user.target

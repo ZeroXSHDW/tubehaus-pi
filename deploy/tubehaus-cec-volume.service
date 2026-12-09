@@ -1,7 +1,9 @@
 [Unit]
 Description=TubeHaus CEC Volume Bridge
+Documentation=https://github.com/ZeroXSHDW/tubehaus-cec-tweaks
 After=network-online.target sound.target
 Wants=network-online.target
+Requires=sound.target
 
 [Service]
 Type=simple
@@ -13,11 +15,27 @@ RestartSec=10
 StandardOutput=journal
 StandardError=journal
 
-# Ensure CEC device access
-SupplementaryGroups=video render
+# Security hardening
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/home/user/.kiosk_volume /home/user/cec_volume.log /home/user/tubehaus-cec-tweaks/user-config/preferences.env
+
+# CEC device access
+SupplementaryGroups=video render audio
+DeviceAllow=/dev/cec0 rw
+DeviceAllow=/dev/snd/* rw
+
+# Resource limits
+MemoryLimit=256M
+CPUQuota=50%
 
 # Wait for HDMI/CEC to be ready and port to be free
 ExecStartPre=/bin/sleep 5
+
+# Health check
+ExecStartPost=/bin/sh -c 'sleep 10 && curl -f http://localhost:8765/health || exit 1'
 
 [Install]
 WantedBy=multi-user.target
