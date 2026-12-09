@@ -155,6 +155,11 @@ export class Player {
     this.skipped = new Set();
     this.badCodec = new Set();   // codecs that dropped frames on this device
     this.smooth = new Map();     // track id -> score for decoding smoothly
+    this.rebufN = 0;             // rebuffer count in the current window
+    this.rebufT = null;          // reset timer for the rebuffer window
+    this.playedOnce = false;     // true once the video has actually started playing
+    this.stableSince = 0;        // ms epoch when playback last became stable (no rebuffer)
+    this.bufferRaised = false;   // whether bufferingGoal was raised for stable playback
     this.build();
   }
 
@@ -237,11 +242,11 @@ export class Player {
     await this.sp.attach(this.video);
     this.sp.configure({
       streaming: {
-        bufferingGoal: +settings.buffer || (settings.dataSaver ? 30 : TV_DEVICE ? 45 : 180),
-        rebufferingGoal: TV_DEVICE ? 5 : 2,
-        segmentPrefetchLimit: TV_DEVICE ? 6 : 8,
+        bufferingGoal: +settings.buffer || (settings.dataSaver ? 15 : TV_DEVICE ? 20 : 40),
+        rebufferingGoal: TV_DEVICE ? 3 : 1,
+        segmentPrefetchLimit: TV_DEVICE ? 4 : 6,
         maxDisabledTime: 0,
-        bufferBehind: TV_DEVICE ? 30 : 60,
+        bufferBehind: TV_DEVICE ? 20 : 30,
         retryParameters: { maxAttempts: 15, baseDelay: 150, backoffFactor: 1.3, fuzzFactor: 0.2, timeout: 45000, stallTimeout: 15000, connectionTimeout: 15000 },
         lowLatencyMode: false,
       },
@@ -280,6 +285,7 @@ export class Player {
     if (this.retriedId !== info.videoId) { this.retriedId = info.videoId; this.retried = 0; }
     this.skipped = new Set(); this.sbLast = -1;
     this.segments = [];
+    this.rebufN = 0; clearTimeout(this.rebufT); this.rebufT = null;
     this.heat = null;
     this.cues = null;
     this.capTrack = null;
@@ -338,7 +344,9 @@ export class Player {
     this.video.volume = 1;
     this.startAudio();
     if (!useNative) {
-      await this.rateTracks();
+      // rateTracks() asks MediaCapabilities per track and can take a while; don't hold the first frame for it.
+      // applyDefaultQuality() picks from the tracks now; rateTracks() re-picks once it knows what decodes smoothly.
+      this.rateTracks().then(() => this.onSmoothKnown());
       this.applyDefaultQuality();
     }
     this.dropWatch();
@@ -533,6 +541,49 @@ export class Player {
     const behind = Math.max(5, Math.min(TV_DEVICE ? 20 : 30, Math.floor(secs * 0.2)));
     this.sp.configure({ streaming: { bufferingGoal: goal, bufferBehind: behind } });
   }
+  /** A real stall (buffer ran dry) while playing: count it, and step the quality down after a few in a row. */
+  noteRebuffer() {
+    if (!this.playedOnce) return;   // initial buffering doesn't count
+    const v = this.video, b = v.buffered;
+    const ahead = b.length ? b.end(b.length - 1) - v.currentTime : 0;
+    if (ahead >= 6) return;         // a brief segment-boundary wait, not starvation
+    this.rebufN = (this.rebufN || 0) + 1;
+    clearTimeout(this.rebufT);
+    this.rebufT = setTimeout(() => { this.rebufN = 0; }, 30000);
+    this.stableSince = 0;
+    this.bufferRaised = false;
+    if (this.rebufN >= 3) { this.rebufN = 0; this.downshift(); }
+  }
+  /** Step one quality tier down so the stream can keep playing without rebuffering. */
+  downshift() {
+    const hs = this.heights();
+    const cur = this.curTrack()?.height || this.lockH;
+    const lower = hs.filter((t) => t.height < cur).sort((a, b) => b.height - a.height)[0];
+    if (!lower) return;
+    this.setQuality(lower.height);
+    this.flash(`${$t("다시 보기를 부드럽게 {0}p로 내렸어요", lower.height)}`);
+  }
+  /** After stable playback, raise the buffer so network dips don't cause rebuffers. */
+  raiseBuffer() {
+    if (!this.sp || this.bufferRaised || this.live || this.native) return;
+    const target = +settings.buffer || (settings.dataSaver ? 30 : TV_DEVICE ? 60 : 120);
+    const cur = this.sp.getConfiguration().streaming.bufferingGoal;
+    if (cur < target) {
+      this.sp.configure({ streaming: { bufferingGoal: Math.min(target, cur + 30), bufferBehind: Math.min(60, TV_DEVICE ? 40 : 60) } });
+      this.bufferRaised = true;
+    }
+  }
+  /** After a long stable stretch with no rebuffers, try stepping the quality up one tier. */
+  tryUpshift() {
+    if (!this.sp || this.live || this.native || this.lockH == null) return;
+    const hs = this.heights();
+    const cur = this.curTrack()?.height || this.lockH;
+    const cap = this.capHeight();
+    const higher = hs.filter((t) => t.height > cur && t.height <= cap).sort((a, b) => a.height - b.height)[0];
+    if (!higher) return;
+    this.setQuality(higher.height);
+    this.flash(`${$t("화질을 {0}p로 올렸어요", higher.height)}`);
+  }
   capHeight() {
     return Math.min(SERVER_MAX_H, this.userCap());
   }
@@ -559,6 +610,17 @@ export class Player {
     const candidates = hs.filter((t) => Math.round(t.frameRate || 0) >= top - 1);
     const best = candidates.sort((a, b) => codecPref(b) - codecPref(a) || b.bandwidth - a.bandwidth)[0];
     this.setQuality(best.height);
+  }
+  /** MediaCapabilities finished scoring tracks: if the current codec isn't smooth, switch to one that is. */
+  onSmoothKnown() {
+    const cur = this.curTrack();
+    if (!cur || !this.sp) return;
+    const score = this.smooth.get(cur.id) || 0;
+    if (score >= 0) return;   // the chosen codec decodes smoothly already
+    const h = cur.height;
+    const alt = this.heights().filter((t) => t.height === h && (this.smooth.get(t.id) || 0) >= 0)
+      .sort((a, b) => b.bandwidth - a.bandwidth)[0] || this.pickHeight(h);
+    if (alt && alt.id !== cur.id) this.sp.selectVariantTrack(alt, true, 4);
   }
   dropWatch() {
     // When many frames drop (the device struggles with this codec) switch to another codec at the same height and frame rate. The quality stays.
@@ -944,6 +1006,7 @@ export class Player {
     v.addEventListener("play", () => { r.classList.remove("paused"); if (this.ended) { this.ended = false; r.classList.remove("ended"); } this.setIcons(); this.autoHide(); });
     v.addEventListener("pause", () => { r.classList.add("paused"); this.setIcons(); this.showCtl(true); this.on.progress?.(true); });
     v.addEventListener("playing", () => {
+      this.playedOnce = true;
       this.setBuffering(false); r.classList.remove("poster"); this.hideErr();
       // public instances count how many videos are played (just the number, see stat() on the server)
       if (PUBLIC && this.info && this.counted !== this.info) { this.counted = this.info; navigator.sendBeacon?.("/api/p/stat/play"); }
@@ -981,8 +1044,10 @@ export class Player {
     // a spinner shown for every tiny wait (segment boundaries etc.) looks like flicker -> only after 0.4 s
     clearTimeout(this.bufT);
     if (on && (this.ended || this.video.ended)) on = false;   // nothing left to load once the video is over
-    if (on) this.bufT = setTimeout(() => this.root.classList.add("buffering"), 400);
-    else this.root.classList.remove("buffering");
+    if (on) {
+      this.bufT = setTimeout(() => this.root.classList.add("buffering"), 400);
+      if (!this.live && !this.native) this.noteRebuffer();   // repeated starvation -> step the quality down
+    } else this.root.classList.remove("buffering");
   }
   setIcons() {
     const v = this.video;
@@ -1498,6 +1563,15 @@ export class Player {
       this.sponsorCheck();
       if (this.sleepAt > 0 && Date.now() > this.sleepAt) { this.sleepAt = 0; v.pause(); toast($t("수면 타이머: 재생을 멈췄어요")); }
       this.on.tick?.(v.currentTime);
+      // adaptive buffer + upshift: raise buffer after stable playback, then try higher quality
+      if (!this.live && !this.native && !v.paused && v.readyState >= 2 && !this.root.classList.contains("buffering")) {
+        if (!this.stableSince) this.stableSince = Date.now();
+        const stableFor = Date.now() - this.stableSince;
+        if (stableFor > 30000) this.raiseBuffer();
+        if (stableFor > 60000) this.tryUpshift();
+      } else {
+        this.stableSince = 0;
+      }
       if ("mediaSession" in navigator && navigator.mediaSession.setPositionState && !this.live && isFinite(v.duration)) {
         try { navigator.mediaSession.setPositionState({ duration: v.duration, playbackRate: v.playbackRate, position: Math.min(v.currentTime, v.duration) }); } catch { }
       }

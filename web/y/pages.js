@@ -834,31 +834,65 @@ export async function pair(page) {
   const name = deviceName();
   const origin = location.origin;
   const pairUrl = `${origin}/?cast=${id}`;
-  
+  let qr = null;
+
   page.innerHTML = `
     <div class="pair-page">
       <h1>${$t("TV 리모컨 연결")}</h1>
       <p class="pair-desc">${$t("휴대폰으로 QR 코드를 스캔하면 이 화면을 제어할 수 있어요")}</p>
-      <div id="qrcode" class="qrcode"></div>
+      <div class="pair-qr">
+        <div id="qrcode" class="qrcode"></div>
+        <div class="pair-status">${$t("수신 대기 중")}</div>
+      </div>
       <p class="pair-url">${esc(pairUrl)}</p>
+      <div class="pair-btns">
+        <button class="pill" onclick="pairCopy()">${$t("링크 복사")}</button>
+        <button class="pill" onclick="pairRegen()">${$t("다시 만들기")}</button>
+        <button class="pill" onclick="location.href='/'">${$t("홈으로")}</button>
+      </div>
       <div class="pair-info">
         <p><strong>${$t("기기 이름:")}</strong> ${esc(name)}</p>
         <p><strong>${$t("기기 ID:")}</strong> <code>${esc(id)}</code></p>
       </div>
-      <button class="pill" onclick="location.href='/'">${$t("홈으로")}</button>
     </div>
     <style>
-      .pair-page { max-width: 400px; margin: 60px auto; padding: 24px; text-align: center; }
+      .pair-page { max-width: 480px; margin: 60px auto; padding: 24px; text-align: center; }
       .pair-page h1 { margin-bottom: 8px; font-size: 24px; }
       .pair-desc { color: var(--fg2); margin-bottom: 24px; }
-      .qrcode { display: inline-block; padding: 16px; background: #fff; border-radius: 12px; margin-bottom: 16px; }
-      .qrcode img { display: block; }
-      .pair-url { font-family: monospace; font-size: 12px; color: var(--fg3); word-break: break-all; margin-bottom: 24px; }
+      .pair-qr { display: flex; flex-direction: column; align-items: center; gap: 10px; margin: 0 auto 24px; }
+      .pair-status { font-size: 13px; color: var(--fg3); }
+      .qrcode { display: inline-block; padding: 24px; background: #fff; border-radius: 16px; }
+      .qrcode canvas { width: 400px !important; height: 400px !important; image-rendering: crisp-edges; }
+      .pair-url { font-family: monospace; font-size: 12px; color: var(--fg3); word-break: break-all; margin-bottom: 16px; }
+      .pair-btns { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; margin-bottom: 20px; }
       .pair-info { text-align: left; font-size: 14px; color: var(--fg2); }
       .pair-info code { background: var(--bg2); padding: 2px 6px; border-radius: 4px; }
     </style>
   `;
-  
+
+  function generateQR() {
+    const qrDiv = document.getElementById('qrcode');
+    qrDiv.innerHTML = "";
+    if (qr && qr.clear) qr.clear();
+    qr = null;
+    if (qrDiv && window.QRCode) {
+      qr = new window.QRCode(qrDiv, {
+        text: pairUrl,
+        width: 400,
+        height: 400,
+        colorDark: '#000000',
+        colorLight: '#ffffff',
+        correctLevel: window.QRCode.CorrectLevel.H
+      });
+    }
+  }
+
+  window.pairCopy = async () => {
+    try { await navigator.clipboard.writeText(pairUrl); toast($t("링크를 복사했어요")); }
+    catch { prompt($t("링크"), pairUrl); }
+  };
+  window.pairRegen = generateQR;
+
   // Load QRCode library and generate QR code
   if (!window.QRCode) {
     const script = document.createElement('script');
@@ -867,20 +901,6 @@ export async function pair(page) {
     document.head.appendChild(script);
   } else {
     generateQR();
-  }
-  
-  function generateQR() {
-    const qrDiv = document.getElementById('qrcode');
-    if (qrDiv && window.QRCode) {
-      new window.QRCode(qrDiv, {
-        text: pairUrl,
-        width: 256,
-        height: 256,
-        colorDark: '#000000',
-        colorLight: '#ffffff',
-        correctLevel: window.QRCode.CorrectLevel.H
-      });
-    }
   }
 }
 

@@ -44,13 +44,36 @@ fi
 [ -z "$HDMI_OUTPUT" ] && HDMI_OUTPUT="HDMI-1"
 export HDMI_OUTPUT
 
-# 5. Detect the default ALSA PCM card (vc4hdmi on Pi 4/5, bcm2835 on older)
+# 5. Detect the default ALSA PCM card
+# On Pi 4 with FKMS: vc4hdmi (card 1) or bcm2835 HDMI (card 0)
+# On Pi 5 with KMS: vc4hdmi (card 1)
+# On older Pi: bcm2835 HDMI (card 0)
 ALSA_CARD=""
+# First try to find a RUNNING card
 for card in /proc/asound/card*/pcm0p/sub0/status; do
     [ -f "$card" ] || continue
-    grep -q "^state:" "$card" 2>/dev/null && ALSA_CARD="${card#/proc/asound/card}" && ALSA_CARD="${ALSA_CARD%%/*}" && break
+    grep -q "^state: RUNNING" "$card" 2>/dev/null && ALSA_CARD="${card#/proc/asound/card}" && ALSA_CARD="${ALSA_CARD%%/*}" && break
 done
-[ -z "$ALSA_CARD" ] && ALSA_CARD="1"
+# If no RUNNING card, check for any card with state (not closed)
+if [ -z "$ALSA_CARD" ]; then
+    for card in /proc/asound/card*/pcm0p/sub0/status; do
+        [ -f "$card" ] || continue
+        state=$(grep "^state:" "$card" 2>/dev/null | head -1)
+        if [ -n "$state" ] && [ "$state" != "state: CLOSED" ]; then
+            ALSA_CARD="${card#/proc/asound/card}"
+            ALSA_CARD="${ALSA_CARD%%/*}"
+            break
+        fi
+    done
+fi
+# Fallback: Pi 4/5 with FKMS/KMS often uses card 1 (vc4hdmi), older uses card 0
+if [ -z "$ALSA_CARD" ]; then
+    if [ "$PI_FAMILY" = "pi4" ] || [ "$PI_FAMILY" = "pi5" ]; then
+        ALSA_CARD="1"
+    else
+        ALSA_CARD="0"
+    fi
+fi
 export ALSA_CARD
 
 log "Pi model: $PI_MODEL (family=$PI_FAMILY, mem=${PI_MEM}MB)"

@@ -127,6 +127,33 @@
 <div id="modal"></div>
 <div id="toast"></div>
 
+<!-- always-visible QR code remote: scan from a phone, or use the on-screen controls below -->
+<div id="wqr" class="wqr">
+  <div class="wqr-ic" aria-hidden="true" title="컨트롤 표시/숨김"><svg class="ic" viewBox="0 -960 960 960"><path d="M200-120q-33 0-56.5-23.5T120-200v-160q0-17 11.5-28.5T160-400h40v-160q0-33 23.5-56.5T260-720v40q17 0 28.5 11.5T320-640v160h240v-160q0-33 23.5-56.5T640-960q17 0 28.5 11.5T700-880v160q17 0 28.5 11.5T760-680v-40q0-17 11.5-28.5T800-480h40v160q0 17 11.5 28.5T800-240q0 33-23.5 56.5T720-120H200Zm80-240v-80h80v80h-80Zm0 480v-80h80v80h-80Zm-240 0v-80h80v80h-80Zm240-480v-80h80v80h-80Zm160 0v-80h80v80h-80Zm80 80v-80h80v80h-80Zm0-240v-80h80v80h-80Z"/></svg></div>
+  <div id="wqrCode"></div>
+  <div class="wqr-dot" id="wqrDot"></div>
+  <div class="wqr-info" id="wqrInfo"></div>
+  <div class="wqr-tip">휴대폰으로 제어</div>
+  <div class="wqr-ctrl" id="wqrCtrl" hidden>
+    <div class="wqr-prog">
+      <div class="wqr-time" id="wqrCur">0:00</div>
+      <input type="range" min="0" max="100" value="0" class="wqr-seek" id="wqrSeek" oninput="window.wqrSeekSet(this.value)">
+      <div class="wqr-time" id="wqrDur">0:00</div>
+    </div>
+    <div class="wqr-row">
+      <button class="wqr-btn" title="이전" onclick="window.wqrCtrlAct('prev')"><svg class="ic" viewBox="0 -960 960 960"><path d="M320-240q-17 0-28.5-11.5T280-280v-400q0-17 11.5-28.5T320-740h240q17 0 28.5 11.5T580-700v400q0 17-11.5 28.5T540-280H320Zm80-80v-240q0-17-11.5-28.5T360-560q-17 0-28.5 11.5T320-520v240q0 17 11.5 28.5T360-240q17 0 28.5-11.5T400-200q0-17-11.5-28.5T360-320Zm200 0v-240q0-17-11.5-28.5T560-560q-17 0-28.5 11.5T520-520v240q0 17 11.5 28.5T560-240q17 0 28.5 11.5T600-200q0-17-11.5-28.5T560-320Zm0-280v240q0 17 11.5 28.5T560-80q17 0 28.5-11.5T600-40q0-17-11.5-28.5T560-160V-320q0-17-11.5-28.5T560-380q-17 0-28.5 11.5T520-360v240q0 17 11.5 28.5T560-80Z"/></svg></button>
+      <button class="wqr-btn wqr-play" title="재생/일시정지" onclick="window.wqrCtrlAct('toggle')" aria-pressed="false"><svg class="ic" viewBox="0 -960 960 960"><path class="wqr-play-ic" d="M280-120q-24 0-40-16v-400q0-24 16-40t40-16q24 0 40 16v400q0 24-16 40t-40 16Zm160 0q-24 0-40-16v-400q0-24 16-40t40-16q24 0 40 16v400q0 24-16 40t-40 16Z"/></svg></button>
+      <button class="wqr-btn" title="다음" onclick="window.wqrCtrlAct('next')"><svg class="ic" viewBox="0 -960 960 960"><path d="M640-240q-17 0-28.5-11.5T600-280v-400q0-17 11.5-28.5T640-740h-240q-17 0-28.5 11.5T360-700v400q0 17 11.5 28.5T400-280h240q17 0 28.5-11.5T700-280Zm-80-80v240q0 17-11.5-28.5T560-240q-17 0-28.5 11.5T520-200q0-17-11.5-28.5T560-160v240q0 17 11.5 28.5T600-80q17 0 28.5-11.5T640-40q0-17-11.5-28.5T600-160V-320q0-17-11.5-28.5T600-380q-17 0-28.5 11.5T560-360v240q0 17 11.5 28.5T600-80Zm-200 0v240q0 17 11.5 28.5T360-240q-17 0-28.5 11.5T320-200q0-17-11.5-28.5T360-160v240q0 17 11.5 28.5T400-80q17 0 28.5-11.5T440-40q0-17-11.5-28.5T400-160V-320q0-17-11.5-28.5T400-380q-17 0-28.5 11.5T360-360v240q0 17 11.5 28.5T400-80Z"/></svg></button>
+      <button class="wqr-btn" title="음소거" onclick="window.wqrCtrlAct('mute')"><svg class="ic" viewBox="0 -960 960 960"><path d="M320-320q-17 0-28.5-11.5T280-280v-240q0-17 11.5-28.5T320-560h400q17 0 28.5 11.5T760-520v240q0 17 11.5 28.5T720-280H320Zm80-280v-40q0-17-11.5-28.5T360-680q-17 0-28.5 11.5T320-640v400q0 17 11.5 28.5T360-160q17 0 28.5-11.5T400-120q0-17-11.5-28.5T360-200V-360q0-17-11.5-28.5T320-440q-17 0-28.5 11.5T280-400V-320q0-17-11.5-28.5T320-280q17 0 28.5-11.5T360-240V-320Zm40-80v-160q0-17-11.5-28.5T400-560q-17 0-28.5 11.5T360-520v160q0 17 11.5 28.5T400-240q17 0 28.5-11.5T440-200q0-17-11.5-28.5T400-280Zm200-80v-40q0-17-11.5-28.5T560-440q-17 0-28.5 11.5T520-400v400q0 17 11.5 28.5T560-160q17 0 28.5-11.5T600-120q0-17-11.5-28.5T560-200V-320q0-17-11.5-28.5T560-400q-17 0-28.5 11.5T520-360v-40q0-17-11.5-28.5T560-480q17 0 28.5-11.5T600-440V-320Z"/></svg></button>
+      <button class="wqr-btn" title="전체화면" onclick="window.wqrCtrlAct('fullscreen')"><svg class="ic" viewBox="0 -960 960 960"><path d="M200-120q-33 0-56.5-23.5T120-200v-560q0-33 23.5-56.5T200-840h240q17 0 28.5 11.5T480-800q0 17-11.5 28.5T440-760H200v560h560v-240q0-17 11.5-28.5T800-480q17 0 28.5 11.5T840-440v240q0 33-23.5 56.5T760-120H200Zm560-584L416-360q-11 11-28 11t-28-11q-11-11-11-28t11-28l344-344H600q-17 0-28.5-11.5T560-800q0-17 11.5-28.5T600-840h200q17 0 28.5 11.5T840-800v200q0 17 11.5 28.5T800-560q-17 0-28.5-11.5T760-600v-104Z"/></svg></button>
+    </div>
+    <div class="wqr-vol">
+      <label class="wqr-vol-lbl" title="음량">음량</label>
+      <input type="range" min="0" max="1" step="0.05" class="wqr-vol-slider" id="wqrVol" oninput="window.wqrVolSet(this.value)">
+    </div>
+  </div>
+</div>
+
 <div id="qrModal" class="qr-modal" hidden>
   <div class="qr-backdrop" onclick="closeQr()"></div>
   <div class="qr-box">
@@ -146,6 +173,41 @@
   .qr-url { font-size: 0.8rem; color: #9ca3af; word-break: break-all; margin-bottom: 16px; }
   .qr-close { background: #374151; border: 1px solid #4b5563; color: #fff; padding: 8px 16px; border-radius: 8px; cursor: pointer; font: inherit; }
   .qr-close:hover { background: #4b5563; }
+  .wqr { position:fixed; right:14px; bottom:14px; z-index:2100; display:flex;flex-direction:column;align-items:center;gap:6px;background:#111827;border:1px solid #374151;border-radius:12px;padding:10px 8px;color:#fff;font:12px system-ui;pointer-events:auto;box-shadow:0 8px 24px rgba(0,0,0,.45); }
+  .wqr.wqr-left { right:auto; left:14px; }
+  .wqr.wqr-full { border-color:#22c55e; }
+  .wqr.wqr-collapsed { padding:6px 8px; gap:4px; }
+  .wqr.wqr-collapsed #wqrCode, .wqr.wqr-collapsed .wqr-tip, .wqr.wqr-collapsed .wqr-info { display:none; }
+  .wqr .wqr-ic { width:20px;height:20px;opacity:.6; }
+  .wqr .wqr-ic .ic { width:20px;height:20px; }
+  .wqr #wqrCode { width:140px;height:140px;background:#fff;border-radius:6px; }
+  .wqr .wqr-info { font-size:10px;color:#9ca3af;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:150px;line-height:1.2; }
+  .wqr .wqr-info.on { color:#22c55e;font-weight:600; }
+  .wqr .wqr-ctrl { position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;padding:8px;background:rgba(0,0,0,.8);border-radius:12px;z-index:2;pointer-events:auto; }
+  .wqr .wqr-row { display:flex;gap:6px;align-items:center;justify-content:center;flex-wrap:wrap; }
+  .wqr .wqr-btn { width:34px;height:34px;background:#fff;border:none;border-radius:8px;color:#111;cursor:pointer;font:11px system-ui;display:flex;align-items:center;justify-content:center;z-index:3; }
+  .wqr .wqr-btn .ic { width:16px;height:16px;fill:currentColor; }
+  .wqr .wqr-btn:hover { background:#e5e7eb; }
+  .wqr .wqr-btn:active { background:#d1d5db; }
+  .wqr .wqr-btn:focus-visible { outline:3px solid #22c55e; outline-offset:2px; }
+  .wqr.wqr-collapsed .wqr-ctrl { display:none !important; }
+  .wqr .wqr-vol { display:flex;align-items:center;gap:6px;margin-top:4px; }
+  .wqr .wqr-vol-lbl { font-size:9px;color:#cbd5e1;white-space:nowrap; }
+  .wqr .wqr-vol-slider { width:70px;height:4px;-webkit-appearance:none;appearance:none;background:#374151;border-radius:2px;outline:none;cursor:pointer; }
+  .wqr .wqr-vol-slider::-webkit-slider-thumb { -webkit-appearance:none;appearance:none;width:12px;height:12px;background:#22c55e;border-radius:50%;cursor:pointer; }
+  .wqr .wqr-vol-slider::-moz-range-thumb { width:12px;height:12px;background:#22c55e;border-radius:50%;cursor:pointer;border:none; }
+  .wqr.wqr-collapsed .wqr-vol { display:none; }
+  .wqr .wqr-prog { display:flex;align-items:center;gap:6px;width:100%;padding:0 4px;margin-bottom:4px; }
+  .wqr .wqr-time { font-size:9px;color:#cbd5e1;white-space:nowrap;min-width:28px;text-align:center; }
+  .wqr .wqr-seek { flex:1;height:4px;-webkit-appearance:none;appearance:none;background:#374151;border-radius:2px;outline:none;cursor:pointer; }
+  .wqr .wqr-seek::-webkit-slider-thumb { -webkit-appearance:none;appearance:none;width:12px;height:12px;background:#22c55e;border-radius:50%;cursor:pointer; }
+  .wqr .wqr-seek::-moz-range-thumb { width:12px;height:12px;background:#22c55e;border-radius:50%;cursor:pointer;border:none; }
+  .wqr .wqr-dot { width:8px;height:8px;border-radius:50%;background:#10b981;box-shadow:0 0 8px #10b981;opacity:0;transition:opacity .2s,transform .2s;animation:wqrPulse 2s infinite; }
+  .wqr .wqr-dot.on { opacity:1; transform:scale(1.3); background:#22c55e;box-shadow:0 0 12px #22c55e;animation:none; }
+  .wqr .wqr-tip { color:#cbd5e1;font-size:11px;white-space:nowrap;opacity:.9; }
+  .wqr:hover { filter:brightness(1.15); }
+  @keyframes wqrPulse { 0%,100% { opacity:.45;transform:scale(1); } 50% { opacity:.85;transform:scale(1.15); } }
+  @media (max-width: 600px) { .wqr { right:8px;bottom:8px;padding:8px 6px; } .wqr #wqrCode { width:110px;height:110px; } }
 </style>
 
 <script>
@@ -171,19 +233,247 @@
 </script>
 
 <script>
+  // device id that matches cast.js (localStorage "yt.devId"), so the QR code pairs this screen with a phone
+  function qrDevId() {
+    try {
+      var v = localStorage.getItem("yt.devId");
+      if (v) return JSON.parse(v);
+    } catch {}
+    var id = (crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).slice(2) + Date.now().toString(36)).replace(/[^\w-]/g, "");
+    try { localStorage.setItem("yt.devId", JSON.stringify(id)); } catch {}
+    return id;
+  }
   function openQr() {
     var modal = document.getElementById('qrModal');
     var qrEl = document.getElementById('qrCode');
     var urlEl = document.getElementById('qrUrl');
-    var url = location.href;
+    var id = qrDevId();
+    var url = location.origin + '/?cast=' + id;
     urlEl.textContent = url;
     qrEl.innerHTML = '';
-    try { new QRCode(qrEl, { text: url, width: 240, height: 240, colorDark: '#000000', colorLight: '#ffffff', correctLevel: QRCode.CorrectLevel.H }); } catch (e) {}
+    try { new QRCode(qrEl, { text: url, width: 320, height: 320, colorDark: '#000000', colorLight: '#ffffff', correctLevel: QRCode.CorrectLevel.H }); } catch (e) {}
     modal.hidden = false;
   }
   function closeQr() { document.getElementById('qrModal').hidden = true; }
   document.getElementById('qrBtn')?.addEventListener('click', function (e) { e.preventDefault(); openQr(); });
   addEventListener('keydown', function (e) { if (e.key === 'Escape') closeQr(); });
+  // always-visible QR code remote on every screen
+  (function () {
+    var id = qrDevId();
+    var url = location.origin + '/?cast=' + id;
+    var el = document.getElementById('wqrCode');
+    var wqr = document.getElementById('wqr');
+    var dot = document.getElementById('wqrDot');
+    var collapsed = false;
+    try { new QRCode(el, { text: url, width: 140, height: 140, colorDark: '#000000', colorLight: '#ffffff', correctLevel: QRCode.CorrectLevel.H }); } catch (e) {}
+    el?.addEventListener('click', function () { openQr(); });
+    // tap the remote icon / dot to collapse (still always present, just smaller); tap again to expand
+    wqr?.addEventListener('click', function (e) {
+      if (e.target.closest('#wqrCode')) return;   // the QR itself opens the big modal
+      collapsed = !collapsed;
+      wqr.classList.toggle('wqr-collapsed', collapsed);
+      if (!wqrConnected) dot.classList.toggle('on', !collapsed);
+    });
+  // connection status: dot pulses while waiting, goes solid green when a phone actively controls
+  var connectT = null;
+  var infoT = null;
+  var wqrConnected = false;
+  function setConnected(on) {
+    wqrConnected = on;
+    if (on) {
+      dot.classList.add('on');
+      dot.style.animation = 'none';
+      clearTimeout(connectT);
+      connectT = setTimeout(function () { wqrConnected = false; dot.classList.remove('on'); dot.style.animation = ''; }, 4000);
+      // a phone just connected: expand the remote so it is clearly visible
+      if (collapsed) { collapsed = false; wqr.classList.remove('wqr-collapsed'); dot.classList.add('on'); }
+      showInfo("폰 연결됨", 3000);
+    } else { clearTimeout(connectT); connectT = null; }
+  }
+  addEventListener('castactivity', function () { setConnected(true); });
+  // show the current video title during playback, and play/pause state
+  (function () {
+    var lastTitle = "", lastState = "", ticking = false;
+    function refresh() {
+      if (ticking) return;
+      ticking = true;
+      requestAnimationFrame(function () {
+        ticking = false;
+        var box = document.querySelector(".ytp-title");
+        var title = box ? box.textContent || "" : "";
+        var paused = document.querySelector("video")?.paused ?? false;
+        var state = paused ? "일시정지" : "재생중";
+        if (title && title !== lastTitle) { lastTitle = title; showInfo(title, 2500); }
+        if (state !== lastState) { lastState = state; if (!title) showInfo(state, 1500); }
+      });
+    }
+    var obs = new MutationObserver(refresh);
+    var root = document.getElementById("page");
+    if (root) obs.observe(root, { childList: true, subtree: true });
+    addEventListener("routed", function () { refresh(); bindVideo(document.querySelector('video')); });
+    addEventListener("play", function () { refresh(); bindVideo(document.querySelector('video')); if (collapsed) { collapsed = false; wqr.classList.remove('wqr-collapsed'); dot.classList.add('on'); } });
+    addEventListener("pause", refresh);
+  })();
+  function showInfo(text, ms) {
+    var info = document.getElementById('wqrInfo');
+    if (!info) return;
+    info.textContent = text;
+    info.classList.add('on');
+    clearTimeout(infoT);
+    infoT = setTimeout(function () { info.classList.remove('on'); }, ms);
+  }
+  // on-screen playback controls for the QR remote (works without a phone)
+  // QR code always stays visible; this toggles the control panel overlay
+  var wqrShowingCtrl = false;
+  function wqrToggleCtrl(show) {
+    if (arguments.length === 0) show = !wqrShowingCtrl;
+    wqrShowingCtrl = show;
+    var ctrl = document.getElementById('wqrCtrl');
+    var vol = document.getElementById('wqrVol');
+    var v = document.querySelector('video');
+    if (ctrl) ctrl.hidden = !wqrShowingCtrl;
+    if (wqrShowingCtrl && vol && v) vol.value = v.volume;
+  }
+  window.wqrCtrlAct = function (act) {
+    var v = document.querySelector('video');
+    if (!v) return;
+    var label = '';
+    if (act === 'toggle') { if (v.paused) { v.play(); label = '재생중'; } else { v.pause(); label = '일시정지'; } }
+    else if (act === 'prev') { v.currentTime = Math.max(0, v.currentTime - 10); label = '-10초'; }
+    else if (act === 'next') { v.currentTime = Math.min(v.duration || v.currentTime, v.currentTime + 10); label = '+10초'; }
+    else if (act === 'mute') { v.muted = !v.muted; label = v.muted ? '음소거' : '소리 켬'; }
+    else if (act === 'fullscreen') {
+      if (document.fullscreenElement || document.webkitFullscreenElement) {
+        if (document.exitFullscreen) document.exitFullscreen();
+        else if (document.webkitExitFullscreen) document.webkitExitFullscreen();
+      } else {
+        if (v.requestFullscreen) v.requestFullscreen();
+        else if (v.webkitRequestFullscreen) v.webkitRequestFullscreen();
+      }
+      label = '전체화면';
+    }
+    showInfo(label, 1200);
+  };
+  window.wqrVolSet = function (val) {
+    var v = document.querySelector('video');
+    if (!v) return;
+    v.volume = parseFloat(val);
+    v.muted = v.volume <= 0;
+    showInfo(Math.round(v.volume * 100) + '%', 1000);
+  };
+  window.wqrSeekSet = function (val) {
+    var v = document.querySelector('video');
+    if (!v || !v.duration) return;
+    v.currentTime = (parseFloat(val) / 100) * v.duration;
+    showInfo(fmtSec(v.currentTime), 1000);
+  };
+  // format seconds as m:ss
+  function fmtSec(s) {
+    if (!s && s !== 0) return '0:00';
+    var m = Math.floor(s / 60), sec = Math.floor(s % 60);
+    return m + ':' + (sec < 10 ? '0' : '') + sec;
+  }
+  // keep seek slider + time labels in sync while playing
+  var _seekT = null;
+  function bindVideo(v) {
+    if (!v || v._wqrBound) return;
+    v._wqrBound = true;
+    v.addEventListener('volumechange', function () {
+      var vol = document.getElementById('wqrVol');
+      if (vol && !vol.matches(':focus')) vol.value = v.volume;
+    });
+    v.addEventListener('play', wqrUpdatePlayIcon);
+    v.addEventListener('pause', wqrUpdatePlayIcon);
+  }
+  function wqrUpdatePlayIcon() {
+    var v = document.querySelector('video');
+    var btn = document.querySelector('.wqr-btn.wqr-play');
+    var ic = btn ? btn.querySelector('.wqr-play-ic') : null;
+    if (!v || !btn || !ic) return;
+    var playing = !v.paused;
+    btn.classList.toggle('wqr-playing', playing);
+    btn.setAttribute('aria-pressed', playing ? 'true' : 'false');
+    ic.setAttribute('d', playing
+      ? 'M280-120q-24 0-40-16v-400q0-24 16-40t40-16q24 0 40 16v400q0 24-16 40t-40 16Zm160 0q-24 0-40-16v-400q0-24 16-40t40-16q24 0 40 16v400q0 24-16 40t-40 16Z'
+      : 'M240-160q-10 0-17.5 7.5T210-120q0 10 7.5 17.5T240-80l120-80q10-6.5 10-17.5t-10-17.5T360-240Z');
+  }
+  function syncSeek() {
+    var v = document.querySelector('video');
+    if (!v) return;
+    bindVideo(v);
+    var seek = document.getElementById('wqrSeek');
+    var cur = document.getElementById('wqrCur');
+    var dur = document.getElementById('wqrDur');
+    if (seek && !seek.matches(':focus') && !_dragging) seek.value = v.duration ? (v.currentTime / v.duration) * 100 : 0;
+    if (cur) cur.textContent = fmtSec(v.currentTime);
+    if (dur) dur.textContent = fmtSec(v.duration || 0);
+    _seekT = requestAnimationFrame(syncSeek);
+  }
+  var v0 = document.querySelector('video');
+  if (v0) syncSeek();
+  // auto-hide controls after 4s of no interaction; show on any key/click (not while dragging a slider)
+  var _hideT = null, _dragging = false;
+  function wqrShowCtrl() {
+    if (wqrShowingCtrl) { clearTimeout(_hideT); if (!_dragging) _hideT = setTimeout(function () { wqrToggleCtrl(false); }, 4000); return; }
+    wqrToggleCtrl(true);
+    clearTimeout(_hideT);
+    if (!_dragging) _hideT = setTimeout(function () { wqrToggleCtrl(false); }, 4000);
+  }
+  wqr?.querySelector('.wqr-ic')?.addEventListener('click', function (e) { e.stopPropagation(); wqrShowCtrl(); });
+  addEventListener('mousemove', function () { if (wqrShowingCtrl && !_dragging) { clearTimeout(_hideT); _hideT = setTimeout(function () { wqrToggleCtrl(); }, 4000); } });
+  addEventListener('click', function () { if (wqrShowingCtrl && !_dragging) { clearTimeout(_hideT); _hideT = setTimeout(function () { wqrToggleCtrl(); }, 4000); } });
+  addEventListener('keydown', function (e) {
+    if (wqrShowingCtrl && !_dragging) { clearTimeout(_hideT); _hideT = setTimeout(function () { wqrToggleCtrl(); }, 4000); } });
+  ['wqrSeek','wqrVol'].forEach(function (id) {
+    var s = document.getElementById(id);
+    if (s) { s.addEventListener('mousedown', function () { _dragging = true; }); s.addEventListener('touchstart', function () { _dragging = true; }); }
+  });
+  addEventListener('mouseup', function () { _dragging = false; });
+  addEventListener('touchend', function () { _dragging = false; });
+  addEventListener('touchcancel', function () { _dragging = false; });
+  // reflect fullscreen state on the remote button
+  addEventListener('fullscreenchange', function () {
+    var full = !!document.fullscreenElement;
+    var btn = document.querySelector('.wqr-btn[title="전체화면"], .wqr-btn[title="전체화면 해제"]');
+    if (btn) { btn.title = full ? '전체화면 해제' : '전체화면'; btn.setAttribute('aria-pressed', full ? 'true' : 'false'); }
+    wqr.classList.toggle('wqr-full', full);
+  });
+  // click the remote icon to toggle the control panel (QR stays visible)
+  // (already bound above via wqrShowCtrl)
+
+  // keyboard shortcuts & TV remote navigation for on-screen remote control (ignored when typing)
+  addEventListener('keydown', function (e) {
+    if (e.target.closest('input,textarea,select')) return;
+    if (e.key === 'q' || e.key === 'Q') { e.preventDefault(); collapsed = !collapsed; wqr.classList.toggle('wqr-collapsed', collapsed); dot.classList.toggle('on', !collapsed); return; }
+    var ctrl = document.getElementById('wqrCtrl');
+    var btns = ctrl ? [].slice.call(ctrl.querySelectorAll('.wqr-btn')) : [];
+    var cur = document.activeElement;
+    var onBtn = btns.includes(cur);
+    if (wqrShowingCtrl && onBtn) {
+      // TV remote navigation between control buttons
+      if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') { e.preventDefault(); btns[(btns.indexOf(cur) - 1 + btns.length) % btns.length].focus(); return; }
+      if (e.key === 'ArrowRight' || e.key === 'ArrowDown') { e.preventDefault(); btns[(btns.indexOf(cur) + 1) % btns.length].focus(); return; }
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); cur.click(); return; }
+    }
+    // global shortcuts (also work when no button focused)
+    if (e.key === ' ' || e.key === 'Spacebar') { e.preventDefault(); window.wqrCtrlAct('toggle'); }
+    else if (e.key === 'ArrowLeft') { e.preventDefault(); window.wqrCtrlAct('prev'); }
+    else if (e.key === 'ArrowRight') { e.preventDefault(); window.wqrCtrlAct('next'); }
+    else if (e.key === 'm' || e.key === 'M') { e.preventDefault(); window.wqrCtrlAct('mute'); }
+    else if (e.key === 'f' || e.key === 'F') { e.preventDefault(); window.wqrCtrlAct('fullscreen'); }
+  });
+  })();
+  // keep the QR remote visible when the mini player docks bottom-right: shift it to bottom-left
+  (function () {
+    var wqr = document.getElementById('wqr');
+    var mini = document.getElementById('mini');
+    if (!wqr || !mini) return;
+    var obs = new MutationObserver(function () {
+      wqr.classList.toggle('wqr-left', mini.classList.contains('show'));
+    });
+    obs.observe(mini, { attributes: true, attributeFilter: ['class'] });
+    wqr.classList.toggle('wqr-left', mini.classList.contains('show'));
+  })();
 </script>
 <!-- the interface language first, then the app (#106: no top-level await for older TV browsers) -->
 <script type="module">import("/y/i18n.js").then((m) => m.ready).catch((e) => { window.__beacon?.({ ev: "i18nfail", msg: e && (e.stack || e.message), name: e && e.name }); }).then(() => import("/y/main.js?v=1796597657")).catch((e) => { window.__beacon?.({ ev: "mainfail", msg: e && (e.stack || e.message), name: e && e.name }); });</script></script>

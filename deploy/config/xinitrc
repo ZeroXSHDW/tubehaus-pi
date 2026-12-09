@@ -134,4 +134,4 @@ exec /usr/lib/chromium/chromium \
     --disable-client-side-phishing-detection \
     --check-for-update-interval=31536000 \
     --disk-cache-size=104857600 \
-    --renderer-process-limit=1 --app=http://localhost/channel/$KIOSK_CHANNEL
+    --renderer-process-limit=1 --app=http://localhost/

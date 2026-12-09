@@ -22,6 +22,8 @@ export const receiving = () => isTVPage() || !!settings.castReceive;
 
 // ---------------------------------------------------------------- receiving side
 let running = false;
+let lastActivity = 0;   // ms epoch of the last received cast command
+export function castActive() { return Date.now() - lastActivity < 5000; }   // "active" for 5s after a command
 export function startReceiver() {
   if (running || !receiving()) return;
   running = true;
@@ -35,7 +37,8 @@ export function startReceiver() {
       const d = await r.json();
       since = d.seq;
       fails = 0;
-      for (const c of d.cmds || []) run(c.cmd, c.from);
+      for (const c of d.cmds || []) { run(c.cmd, c.from); lastActivity = Date.now(); }
+      if (d.cmds?.length) document.dispatchEvent(new CustomEvent("castactivity", { detail: { at: lastActivity } }));
     } catch { fails++; await new Promise((ok) => setTimeout(ok, Math.min(30000, 2000 * fails))); }
     loop();
   };
