@@ -2464,6 +2464,171 @@ def _yt_import_fill(new_subs, ids, owner=None):
     log("import", f"filled {len(got)}/{len(ids)} video titles", every=0)
 
 
+# ---------- Shared playlist for QR-driven phone control ----------
+# Simple array of video IDs persisted to JSON; GET returns array, POST appends.
+PLAYLIST_FILE = f"{STATE}/playlist.json"
+playlist_lock = threading.Lock()
+
+def _playlist_load():
+    return jload(PLAYLIST_FILE, [])
+
+def _playlist_save(items):
+    jsave(PLAYLIST_FILE, items)
+
+# ---------- SSE broadcast for playlist changes ----------
+# Each subscriber gets a queue.Queue; we push SSE-formatted messages to all.
+playlist_subs = []          # list of queue.Queue
+playlist_subs_lock = threading.Lock()
+
+def _playlist_broadcast(event: str, data: dict):
+    """Send an SSE event to all connected subscribers."""
+    import json
+    msg = f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n".encode()
+    dead = []
+    with playlist_subs_lock:
+        for q in playlist_subs:
+            try:
+                q.put_nowait(msg)
+            except Exception:
+                dead.append(q)
+        for q in dead:
+            if q in playlist_subs:
+                playlist_subs.remove(q)
+
+# ---------- Video metadata cache for playlist ----------
+# Caches title, thumbnail, duration, author for video IDs to avoid repeated fetches.
+PLAYLIST_META_FILE = f"{STATE}/playlist_meta.json"
+playlist_meta_lock = threading.Lock()
+PLAYLIST_META_TTL = 7 * 86400  # 7 days
+
+def _playlist_meta_load():
+    return jload(PLAYLIST_META_FILE, {})
+
+def _playlist_meta_save(meta):
+    jsave(PLAYLIST_META_FILE, meta)
+
+def _playlist_meta_get(vid):
+    """Get cached metadata for a video ID, or None if not cached/stale."""
+    with playlist_meta_lock:
+        meta = _playlist_meta_load()
+        entry = meta.get(vid)
+        if entry and time.time() - entry.get("fetchedAt", 0) < PLAYLIST_META_TTL:
+            return entry
+    return None
+
+def _playlist_meta_set(vid, data):
+    """Cache metadata for a video ID."""
+    with playlist_meta_lock:
+        meta = _playlist_meta_load()
+        meta[vid] = {**data, "fetchedAt": time.time()}
+        _playlist_meta_save(meta)
+
+async def _playlist_meta_fetch(vid):
+    """Fetch metadata from YouTube API and cache it."""
+    # Use the existing ytlib/video info mechanism
+    try:
+        info = await asyncio.get_event_loop().run_in_executor(None, lambda: ytlib_video(vid))
+        if info and not info.get("error"):
+            data = {
+                "title": info.get("title", ""),
+                "author": info.get("author", ""),
+                "lengthSeconds": info.get("lengthSeconds", 0),
+                "viewCount": info.get("viewCount", 0),
+                "thumbnail": f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg"
+            }
+            _playlist_meta_set(vid, data)
+            return data
+    except Exception as e:
+        log("playlist_meta", f"fetch failed for {vid}: {e}")
+    return None
+
+def _playlist_enrich(items):
+    """Enrich a list of video IDs with cached metadata."""
+    enriched = []
+    for vid in items:
+        cached = _playlist_meta_get(vid)
+        if cached:
+            enriched.append({"videoId": vid, **cached})
+        else:
+            enriched.append({"videoId": vid, "title": vid, "thumbnail": f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg"})
+    return enriched
+
+# ---------- Device registry for multi-device pairing ----------
+# Tracks paired devices: {deviceId: {name, type, lastSeen, pairedAt, active}}
+DEVICES_FILE = f"{STATE}/devices.json"
+devices_lock = threading.Lock()
+
+def _devices_load():
+    return jload(DEVICES_FILE, {})
+
+def _devices_save(devices):
+    jsave(DEVICES_FILE, devices)
+
+def _device_register(device_id, name, type_="phone"):
+    """Register or update a device."""
+    with devices_lock:
+        devices = _devices_load()
+        now = time.time()
+        devices[device_id] = {
+            "name": name,
+            "type": type_,
+            "lastSeen": now,
+            "pairedAt": devices.get(device_id, {}).get("pairedAt", now),
+            "active": True
+        }
+        _devices_save(devices)
+
+def _device_unregister(device_id):
+    """Unregister (revoke) a device."""
+    with devices_lock:
+        devices = _devices_load()
+        if device_id in devices:
+            del devices[device_id]
+            _devices_save(devices)
+
+def _device_list():
+    """Get list of active devices."""
+    with devices_lock:
+        devices = _devices_load()
+        return [{"deviceId": k, **v} for k, v in devices.items() if v.get("active", True)]
+
+def _device_heartbeat(device_id):
+    """Update device last seen time."""
+    with devices_lock:
+        devices = _devices_load()
+        if device_id in devices:
+            devices[device_id]["lastSeen"] = time.time()
+            _devices_save(devices)
+
+# Pairing codes: {code: {deviceId, name, type, expiresAt}}
+pairing_codes = {}
+pairing_codes_lock = threading.Lock()
+PAIRING_CODE_TTL = 300  # 5 minutes
+
+def _pairing_code_create(device_id, name, type_="phone"):
+    """Create a one-time pairing code."""
+    import secrets
+    code = secrets.token_urlsafe(6)[:8].upper()
+    expires = time.time() + PAIRING_CODE_TTL
+    with pairing_codes_lock:
+        pairing_codes[code] = {
+            "deviceId": device_id,
+            "name": name,
+            "type": type_,
+            "expiresAt": expires
+        }
+    return code
+
+def _pairing_code_consume(code):
+    """Consume a pairing code, returning device info or None if invalid/expired."""
+    with pairing_codes_lock:
+        entry = pairing_codes.pop(code, None)
+    if not entry:
+        return None
+    if time.time() > entry["expiresAt"]:
+        return None
+    return entry
+
 # ---------- Shorts recommendations, learned on this server only ----------
 # No Google account and no cloud: every Short you watch reports how long you watched it,
 # whether you looped, liked, disliked or swiped away. That moves a score per channel and
@@ -2712,6 +2877,112 @@ TOPICS = {
     "sports": "UCEgdi0XIXXZ-qJOFPf4JSKw", "learning": "UCtFRv9O2AHqOZjjynzrv-xg", "gaming": "UCOpNcN46UbXVtpKMrmU4Abg",
     "fashion": "UCrpQ4p1Ql_hG8rKXIKM1MOQ",
 }
+
+# ---------- Genre hubs: curated search queries per region/language ----------
+# Each hub compiles from two sources, in this order:
+#  1. its seed artists' own channels (newest uploads for "now", the channel's
+#     popular tab for "evergreen", streams for "live") — generic search alone
+#     returns viral non-genre videos, as live checks showed;
+#  2. its search queries, for discovery beyond the seeds.
+# Seed channel ids are the official channels (verified by channel search).
+HUBS = {
+    "us-rap": {"region": "US", "hl": "en", "queries": [
+        "american rap official music video",
+        "hip hop official music video",
+        "usa rap music video"
+    ], "min_len": 60, "max_len": 900, "channels": [
+        "UC3lBXcrKFnFAFkfVk5WuKcQ",  # Kendrick Lamar
+        "UCfM3zsQsOnfWNUppiycmBuw",  # EminemMusic
+        "UCByOQJjav0CUDwxCk-jVNRQ",  # Drake
+        "UC3jOd7GUMhpgJRBhiLzuLsg",  # Nicki Minaj
+        "UCxMAbVFmxKUVGAll0WVGpFw",  # Cardi B
+        "UCOjEHmBKwdS7joWpW0VrXkg",  # 21 Savage
+        "UCtxdfwb9wfkoGocVUAJ-Bmg",  # Travis Scott
+        "UCSDvKdIQOwTfcyOimSi9oYA",  # Future
+        "UCnc6db-y3IU7CkT_yeVXdVg",  # J. Cole
+        "UClh2dBeELJO4gkNOJDtUehQ",  # Tyler, The Creator
+        "UCEHJtpRl2XQVoTDJUYs3Vdg",  # Jay-Z
+        "UCO9zJy7HWrIS3ojB4Lr7Yqw",  # Lil Wayne
+        "UCzpl23pGTHVYqvKsgY0A-_w",  # Doja Cat
+        "UCKrdjiuS66yXOdEZ_cOD_TA",  # Megan Thee Stallion
+        "UCVS88tG_NYgxF6Udnx2815Q",  # Lil Baby
+        "UC652oRUvX1onwrrZ8ADJRPw",  # Playboi Carti
+        "UC0BletW9phE4xHFM44q4qKA",  # Juice WRLD
+    ]},
+    "ru-rap": {"region": "RU", "hl": "ru", "queries": [
+        "русский рэп официальный клип",
+        "хип-хоп официальный клип",
+        "русский рэп клип"
+    ], "min_len": 60, "max_len": 900, "channels": [
+        "UCWnqnojAgMdN0fQpr_xByJw",  # MORGENSHTERN
+        "UC9eEBz6Qv_WP-K2sxxM7unQ",  # Элджей
+        "UCnoO1SUbt09Gi4wQpvy9jwA",  # FEDUK
+        "UCvbhFt0ZDP9GgNC8jcyxrrw",  # Скриптонит
+        "UC-fncP7VTOqKblny4Ii0BMw",  # PHARAOH
+        "UCEw_Y77TyMopGjhELzwedtg",  # Miyagi & Andy Panda
+        "UCQZ5Ie6dM8Mlz6AT58a1eRQ",  # Баста
+        "UCLATJbm5oMITszuZN0_Sp7w",  # Oxxxymiron
+        "UCvKg8CdRtB5LFDdKEyyEMEQ",  # Т-Фест
+        "UCr1OW3Q3zFYlTMZi3SK8ZNA",  # Big Baby Tape
+        "UCKwL6Bmw_yxGKHJmgknVmGQ",  # SALUKI
+        "UCm84uJo5yw8JaY8LuH-saRQ",  # MARKUL
+        "UCI-GtKv7MZzO9LZ6qzORtqw",  # ATL
+        "UCUXqcY7bSoBOm2Ymx3QKpMQ",  # INSTASAMKA
+    ]},
+    "uk-rap": {"region": "GB", "hl": "en", "queries": [
+        "uk rap official music video",
+        "uk drill official music video",
+        "british rap music video"
+    ], "min_len": 60, "max_len": 900, "channels": [
+        "UCJy35s_9L-JOQ3_PxyavMeg",  # Stormzy
+        "UCdTt6nTzvK96D6TDCGEBkSg",  # Dave
+        "UCV_CsAy5CNBX_uwDQ7RMe1Q",  # Central Cee
+        "UCcfVrE3mmeQZ_RN3u5cUECA",  # Skepta
+        "UCJtgC0fp78WbuRqkPPZQGow",  # Kano
+        "UC89IYKXyf15qNezA7IuFG1A",  # Little Simz
+        "UC6rlSDvtzpYWgKrYnpjoH5Q",  # Headie One
+        "UCA_T2nhhoUYs7bgELYiCM6w",  # Digga D
+        "UCi1z2e3LwosX3kvAbWdBB2A",  # Aitch
+        "UC0x-4exJmvclu0AsGjxlorQ",  # Fredo
+        "UCGDawZyaXbMbcr15My67wmw",  # Russ Millions
+        "UCvDkzrj8ZPlBqRd6fIxdhTw",  # Nines
+        "UCSK1XOrBlCh1D8BPpUg-VvQ",  # Loyle Carner
+        "UCH7vIVv_zTTSDw23orBmbDw",  # Young T & Bugsey
+    ]},
+    "edm-live": {"region": "US", "hl": "en", "queries": [
+        "EDM live set",
+        "DJ set live festival",
+        "electronic music live set"
+    ], "min_len": 1200, "max_len": 0, "channels": [   # 0 = no max
+        "UCPKT_csvP72boVX0XrMtagQ",  # Cercle
+        "UCGBpxWJr9FNOcFYA5GkKrMg",  # Boiler Room
+        "UCr45VhwCBYwMfdN-gz7W_OA",  # Insomniac
+        "UCsN8M73DMWa8SPp5o_0IAQQ",  # Tomorrowland
+        "UCV6qd2kF9ShJj_vaej6AJ9Q",  # Awakenings
+        "UCr8oc-LOaApCXWLjL7vdsgw",  # UKF Drum & Bass
+        "UCfLFTP1uTuIizynWsZq2nkQ",  # UKF Dubstep
+        "UCbDgBFAketcO26wz-pR6OKA",  # Anjunadeep
+        "UCQdCIrTpkhEH5Z8KPsn7NvQ",  # Mixmag
+        "UCJ6td3C9QlPO9O_J5dF4ZzA",  # Monstercat
+        "UCX9fOfRkHANZM8iFWhMSpNg",  # UMF TV
+        "UCVE-ybBDg3UHSUylEVdPAsw",  # Above & Beyond
+        "UCC1qRH2kSGu7AzBwqEPVnjg",  # Anjunabeats
+        "UCJEKlziKdxoos1qbptjGgLg",  # DJ Mag
+    ]},
+}
+# Rap listings are full of beats to rap over, karaoke and reactions: not music videos.
+HUB_RAP_EXCLUDE = re.compile(r"type beat|type instrumental|\[free\]|instrumental|karaoke|reaction|sped up|slowed \+ reverb|8d audio", re.I)
+# EDM streams tabs are full of ticket-sale countdowns: not sets.
+HUB_EDM_EXCLUDE = re.compile(r"countdown|ticket sale|tickets on sale|продажа билет|обратн\w* отсч", re.I)
+HUB_NOW_MIN_VIEWS = 100   # "now" items under this queue below proven ones (see _hub_filter)
+HUB_TTL = 1800
+hub_cache = {}          # (key, mode) -> (time, answer)
+hub_lock = threading.Lock()
+hub_build_lock = threading.Lock()   # one cold hub build at a time (see hub_page)
+HUB_SNAP = os.path.join(STATE, "hub-snapshots.json")   # trending-now answers, kept: the evergreen archive
+HUB_SNAP_MAX = 300      # archived items kept per hub (the most-viewed ones)
+HUB_PROFILE_FILE = os.path.join(STATE, "hub-profile.txt")   # kiosk's chosen hub ("<key>:<mode>"), polled by the extension
+
 TOPIC_TTL = 1800          # YouTube refreshes these pages a few times a day
 topic_cache = {}          # (key, region, hl) -> (time, answer)
 topic_lock = threading.Lock()
@@ -2951,6 +3222,262 @@ def topic_page(qs):
         if len(topic_cache) > 200:            # many regions x languages: keep the newest
             for k in sorted(topic_cache, key=lambda k: topic_cache[k][0])[:50]:
                 topic_cache.pop(k, None)
+    return out
+
+
+def _hub_filter(lists, key, mode):
+    """Flatten/interleave lists round-robin, dedupe by videoId, drop non-videos/shorts,
+    apply length filter, sort by viewCount desc for evergreen. Cap 40."""
+    hub = HUBS[key]
+    min_len = hub["min_len"]
+    max_len = hub["max_len"]
+    is_edm = key == "edm-live"
+
+    seen = set()
+    out = []
+
+    # Round-robin interleave like eng_trending
+    max_len_list = max((len(l) for l in lists), default=0)
+    for i in range(max_len_list):
+        for lst in lists:
+            if i < len(lst):
+                v = lst[i]
+                vid = v.get("videoId")
+                if not vid or vid in seen:
+                    continue
+                if v.get("type") != "video" or v.get("short") or v.get("isUpcoming"):
+                    continue
+                title = v.get("title") or ""
+                if is_edm:
+                    if HUB_EDM_EXCLUDE.search(title):
+                        continue
+                elif HUB_RAP_EXCLUDE.search(title):
+                    continue
+                length = v.get("lengthSeconds") or 0
+                live_now = v.get("liveNow")
+                # Length filtering. Unknown length (0) is common in search
+                # answers: rap keeps it (the client shows the real length),
+                # EDM sets must be long, so only a live stream may be unknown.
+                if length == 0:
+                    if is_edm and not live_now:
+                        continue
+                else:
+                    if length < min_len:
+                        continue
+                    if max_len and length > max_len:
+                        continue
+                seen.add(vid)
+                out.append(v)
+
+    if mode == "live":
+        # Actually-live streams first, seed channels' streams before stray
+        # search hits (24/7 radio farms), then by concurrent viewers.
+        seed = set(hub.get("channels") or [])
+        out.sort(key=lambda v: (0 if v.get("liveNow") else 1,
+                                0 if v.get("authorId") in seed else 1,
+                                -(v.get("viewCount") or 0)))
+    elif mode == "now":
+        # A channel's newest upload can be a promo/clip-farm post with a
+        # handful of views. Keep those in the queue (discovery/shuffle)
+        # but below every item that has found an audience, so playback
+        # opens on real tracks. Stable: interleave order kept within groups.
+        out.sort(key=lambda v: 0 if (v.get("viewCount") or 0) >= HUB_NOW_MIN_VIEWS else 1)
+    elif mode == "evergreen":
+        # Sort by viewCount desc (missing = 0)
+        out.sort(key=lambda x: x.get("viewCount") or 0, reverse=True)
+
+    return out[:40]
+
+
+def _hub_snap_load():
+    """The archived trending answers: {hub key: [items with _firstSeen]}. {} when none/unreadable."""
+    try:
+        with open(HUB_SNAP, encoding="utf-8") as fh:
+            d = json.load(fh)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _hub_snap_record(key, items, only_authors=None):
+    """Keep today's trending items so "evergreen" can serve what trended before.
+    Merges by videoId (earliest _firstSeen wins, freshest fields win), keeps the
+    HUB_SNAP_MAX most-viewed per hub, writes atomically. Best-effort: never raises.
+    only_authors restricts the archive to the hub's seed channels, so a stray
+    search hit can't entrench itself in evergreen forever."""
+    if only_authors:
+        items = [v for v in items if v.get("authorId") in only_authors]
+    if not items:
+        return
+    now = int(time.time())
+    try:
+        with hub_lock:
+            snap = _hub_snap_load()
+            by_id = {}
+            for v in snap.get(key) or []:
+                if v.get("videoId"):
+                    by_id[v["videoId"]] = v
+            for v in items:
+                vid = v.get("videoId")
+                if not vid:
+                    continue
+                e = dict(v)
+                e["_firstSeen"] = by_id[vid].get("_firstSeen", now) if vid in by_id else now
+                by_id[vid] = e
+            # The archive is "what trended before", not forever: entries older
+            # than ~13 months fall out (and the most-viewed cap below applies).
+            cutoff = now - 400 * 86400
+            merged = [v for v in by_id.values() if (v.get("_firstSeen") or now) >= cutoff]
+            merged = sorted(merged, key=lambda x: x.get("viewCount") or 0, reverse=True)[:HUB_SNAP_MAX]
+            snap[key] = merged
+            tmp = HUB_SNAP + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump(snap, fh)
+            os.replace(tmp, HUB_SNAP)
+    except OSError as ex:
+        log("hub", f"snapshot save FAIL {repr(ex)[:100]}")
+
+
+def _hub_merge_archive(fresh, archived):
+    """Evergreen = fresh popular results plus what trended here before (archived),
+    deduped, most-viewed first, internal _-fields stripped. Cap 40 like _hub_filter."""
+    seen = {v.get("videoId") for v in fresh}
+    out = list(fresh)
+    for v in archived or []:
+        if v.get("videoId") and v["videoId"] not in seen:
+            seen.add(v["videoId"])
+            out.append({k: val for k, val in v.items() if not k.startswith("_")})
+    out.sort(key=lambda x: x.get("viewCount") or 0, reverse=True)
+    return out[:40]
+
+
+def _hub_profile_get():
+    """The kiosk's chosen hub profile ("<key>:<mode>"), "" when none was set."""
+    try:
+        with open(HUB_PROFILE_FILE, encoding="utf-8") as fh:
+            return fh.read().strip()
+    except OSError:
+        return ""
+
+
+def _hub_profile_set(v):
+    """Set/clear the kiosk hub profile. "" clears. False when the value isn't a known hub:mode."""
+    v = (v or "").strip()
+    if v:
+        parts = v.split(":")
+        if len(parts) != 2 or parts[0] not in HUBS or parts[1] not in ("now", "evergreen", "live"):
+            return False
+    with hub_lock:
+        tmp = HUB_PROFILE_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write(v)
+        os.replace(tmp, HUB_PROFILE_FILE)
+    return True
+
+
+def hub_page(qs):
+    key = (qs.get("key") or "").lower()
+    if key not in HUBS:
+        return {"error": "unknown hub"}
+    mode = (qs.get("mode") or "").lower()
+    allowed_modes = {"now", "evergreen", "live"}
+    if mode not in allowed_modes:
+        return {"error": "unknown mode"}
+
+    hub = HUBS[key]
+    region = hub["region"]
+    hl = hub["hl"]
+    ck = (key, mode)
+    fresh = (qs.get("fresh") or "").lower() in ("1", "true", "yes")   # skip the cache read (the Refresh button)
+
+    # Check cache
+    with hub_lock:
+        hit = hub_cache.get(ck)
+    if hit and not fresh and time.time() - hit[0] < HUB_TTL:
+        return hit[1]
+
+    # One cold build at a time: a hub build fans out to ~20 YouTube requests,
+    # and two viewers opening the same cold hub shouldn't both pay for it.
+    with hub_build_lock:
+        with hub_lock:
+            hit = hub_cache.get(ck)
+        if hit and not fresh and time.time() - hit[0] < HUB_TTL:
+            return hit[1]
+        return _hub_build(key, mode, hub, ck)
+
+
+def _hub_build(key, mode, hub, ck):
+    region = hub["region"]
+    hl = hub["hl"]
+
+    # Build search params per query
+    queries = hub["queries"]
+    all_params = []
+    for q in queries:
+        if mode == "now":
+            params = {"q": q, "type": "video", "date": "week", "sort": "views"}
+        elif mode == "evergreen":
+            params = {"q": q, "type": "video", "sort": "views"}
+        else:  # mode == "live"
+            params = {"q": q, "type": "video", "sort": "views", "features": "live"}
+        # edm-live also adds duration:long for now/evergreen
+        if key == "edm-live" and mode in ("now", "evergreen"):
+            params["duration"] = "long"
+        all_params.append(params)
+
+    # Run searches in parallel via ENG_POOL.map, one failing query yields []
+    def one_search(params):
+        try:
+            return eng_search(params, hl, region)
+        except Exception:
+            return []
+
+    # Seed channels first (see HUBS): newest uploads for "now", the channel's
+    # popular tab for "evergreen", streams for "live". A few per channel is
+    # enough — _hub_filter interleaves them round-robin.
+    def one_channel(cid):
+        try:
+            if mode == "live":
+                r = eng_channel_tab(cid, "streams", {}, hl, region)
+                return (r.get("videos") or [])[:3]
+            sort = "popular" if mode == "evergreen" else "newest"
+            r = eng_channel_tab(cid, "videos", {"sort_by": sort}, hl, region)
+            return (r.get("videos") or [])[:(10 if mode == "evergreen" else 6)]
+        except Exception:
+            return []
+
+    channel_lists = list(ENG_POOL.map(one_channel, hub.get("channels") or []))
+    search_lists = list(ENG_POOL.map(one_search, all_params))
+    # Evergreen sorts by view count, where generic search's global mega-hits
+    # (pop videos that merely mention a rap query) would bury the seed
+    # artists' own classics — rap evergreen is the channels' popular tabs
+    # only. EDM sets are long and niche enough that search stays in.
+    if mode == "evergreen" and key != "edm-live":
+        search_lists = []
+    lists = channel_lists + search_lists
+
+    # Filter and interleave
+    filtered = _hub_filter(lists, key, mode)
+
+    archived_n = 0
+    if mode in ("now", "live"):
+        _hub_snap_record(key, filtered, set(hub.get("channels") or []))   # today's trending, kept for evergreen
+    elif mode == "evergreen":
+        archived = _hub_snap_load().get(key) or []
+        archived_n = len(archived)
+        if archived:
+            filtered = _hub_merge_archive(filtered, archived)
+
+    generated_at = int(time.time())
+    out = {"key": key, "mode": mode, "region": region, "hl": hl, "generatedAt": generated_at, "archived": archived_n, "items": filtered}
+
+    # Cache
+    with hub_lock:
+        hub_cache[ck] = (time.time(), out)
+        if len(hub_cache) > 50:
+            for k in sorted(hub_cache, key=lambda k: hub_cache[k][0])[:10]:
+                hub_cache.pop(k, None)
+
     return out
 
 
@@ -8042,6 +8569,64 @@ class H(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(data)
             return
+        if p.endswith("/api/playlist"):
+            # Shared playlist for QR-driven phone control
+            items = _playlist_load()
+            # Optional metadata enrichment: ?meta=1
+            qs = self.qs()
+            if qs.get("meta") == "1":
+                enriched = []
+                for vid in items:
+                    cached = _playlist_meta_get(vid)
+                    if cached:
+                        enriched.append({"videoId": vid, **cached})
+                    else:
+                        enriched.append({"videoId": vid, "title": vid, "thumbnail": f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg"})
+                return self.send(200, {"items": enriched})
+            return self.send(200, {"items": items})
+        if p.endswith("/api/devices"):
+            # GET: list paired devices
+            return self.send(200, {"devices": _device_list()})
+        if p.endswith("/api/playlist/stream"):
+            # SSE stream for real-time playlist updates
+            import queue
+            q = queue.Queue()
+            with playlist_subs_lock:
+                playlist_subs.append(q)
+            # Send initial state
+            initial = _playlist_load()
+            q.put(f"event: init\ndata: {json.dumps({'items': initial, 'enriched': _playlist_enrich(initial)}, ensure_ascii=False)}\n\n".encode())
+            # Keep-alive comment every 15s
+            def send_keepalive():
+                while True:
+                    time.sleep(15)
+                    try:
+                        q.put(b": keepalive\n\n")
+                    except Exception:
+                        break
+            import threading
+            ka_thread = threading.Thread(target=send_keepalive, daemon=True)
+            ka_thread.start()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Connection", "keep-alive")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            try:
+                while True:
+                    msg = q.get()
+                    if msg is None:
+                        break
+                    self.wfile.write(msg)
+                    self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                pass
+            finally:
+                with playlist_subs_lock:
+                    if q in playlist_subs:
+                        playlist_subs.remove(q)
+            return
         if p.endswith("/yt/shorts/next"):
             return self.send(200, shorts_next(self.qs()))
         if p.endswith("/yt/heat"):
@@ -8070,6 +8655,16 @@ class H(BaseHTTPRequestHandler):
         if p.endswith("/yt/topic"):
             d = topic_page(self.qs())
             return self.send(404 if d.get("error") == "unknown topic" else 502 if d.get("error") else 200, d)
+        if p.endswith("/yt/hub/profile"):
+            return self.send(200, {"profile": _hub_profile_get()})
+        if p.endswith("/yt/hub"):
+            d = hub_page(self.qs())
+            err = d.get("error")
+            if err == "unknown hub":
+                return self.send(404, d)
+            if err == "unknown mode":
+                return self.send(400, d)
+            return self.send(502 if err else 200, d)
         if "/yt/" in p and "/api/p/" in p:
             if p.endswith("/yt/lib"):
                 return self.send(200, ytlib_get())
@@ -8211,6 +8806,19 @@ class H(BaseHTTPRequestHandler):
             except Exception:
                 pass
             return self.send(200, {"ok": True, "quality": q})
+        if p.endswith("/api/p/yt/hub/profile"):
+            # The kiosk hub profile: same-origin pages (the hub page) and
+            # non-browser callers (the Pi dashboard backend) may set it;
+            # other web sites may not drive the TV.
+            site = (self.headers.get("Sec-Fetch-Site") or "").lower()
+            origin = self.headers.get("Origin")
+            host = (self.headers.get("X-Forwarded-Host") or self.headers.get("Host") or "").split(",")[0].strip().lower()
+            if site == "cross-site" or (origin is not None and urllib.parse.urlsplit(origin).netloc.lower() != host):
+                return self.send(403, {"error": "Not allowed from another web site"})
+            prof = body.get("profile") if isinstance(body.get("profile"), str) else ""
+            if not _hub_profile_set(prof):
+                return self.send(400, {"error": "unknown hub profile"})
+            return self.send(200, {"profile": _hub_profile_get()})
         if p.endswith("/api/p/server/setup"):
             code, d = setup_finish(body, self.client_ip())
             cookie = d.pop("cookie", None)
@@ -8267,6 +8875,103 @@ class H(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(data)
             return
+        if p.endswith("/api/playlist"):
+            # Shared playlist for QR-driven phone control: append video ID
+            vid = str(body.get("videoId", "")).strip()
+            action = str(body.get("action", "")).strip()
+            insertAt = body.get("insertAt")
+            if action == "clear":
+                with playlist_lock:
+                    _playlist_save([])
+                _playlist_broadcast("clear", {"items": [], "enriched": []})
+                return self.send(200, {"items": [], "cleared": True})
+            if not re.fullmatch(r"[\w-]{11}", vid):
+                return self.send(400, {"error": "Invalid video ID"})
+            with playlist_lock:
+                items = _playlist_load()
+                if vid not in items:
+                    if insertAt is not None:
+                        try:
+                            idx = max(0, min(len(items), int(insertAt)))
+                            items.insert(idx, vid)
+                        except Exception:
+                            items.append(vid)
+                    else:
+                        items.append(vid)
+                    _playlist_save(items)
+            _playlist_broadcast("add", {"videoId": vid, "items": items, "enriched": _playlist_enrich(items)})
+            return self.send(200, {"items": items, "added": vid})
+        if p.endswith("/api/playlist/control"):
+            # Playback control from phone: toggle, seek, next, prev, volume, playIndex
+            action = str(body.get("action", "")).strip()
+            if action not in ("toggle", "seek", "next", "prev", "volume", "playIndex"):
+                return self.send(400, {"error": "Invalid action"})
+            payload = {"action": action}
+            if action == "seek":
+                t = body.get("t")
+                try:
+                    payload["t"] = max(0, int(t))
+                except Exception:
+                    return self.send(400, {"error": "Invalid seek time"})
+            elif action == "volume":
+                level = body.get("level")
+                try:
+                    payload["level"] = max(0, min(1, float(level)))
+                except Exception:
+                    return self.send(400, {"error": "Invalid volume level"})
+            elif action == "playIndex":
+                idx = body.get("index")
+                try:
+                    payload["index"] = max(0, int(idx))
+                except Exception:
+                    return self.send(400, {"error": "Invalid index"})
+            _playlist_broadcast("control", payload)
+            return self.send(200, {"ok": True, "control": payload})
+        if p.endswith("/api/playlist/reorder"):
+            # Reorder playlist: move item from index to new index
+            from_idx = body.get("from")
+            to_idx = body.get("to")
+            try:
+                from_idx = int(from_idx)
+                to_idx = int(to_idx)
+            except Exception:
+                return self.send(400, {"error": "Invalid indices"})
+            with playlist_lock:
+                items = _playlist_load()
+                if not (0 <= from_idx < len(items)) or not (0 <= to_idx <= len(items)):
+                    return self.send(400, {"error": "Index out of range"})
+                item = items.pop(from_idx)
+                items.insert(to_idx, item)
+                _playlist_save(items)
+            _playlist_broadcast("reorder", {"from": from_idx, "to": to_idx, "items": items, "enriched": _playlist_enrich(items)})
+            return self.send(200, {"items": items})
+        if p.endswith("/api/devices"):
+            # GET: list paired devices
+            return self.send(200, {"devices": _device_list()})
+        if p.endswith("/api/devices/pair"):
+            # POST: create pairing code
+            device_id = str(body.get("deviceId", "")).strip()
+            name = str(body.get("name", "")).strip() or "Unknown Device"
+            type_ = str(body.get("type", "phone")).strip()
+            if not device_id:
+                return self.send(400, {"error": "deviceId required"})
+            code = _pairing_code_create(device_id, name, type_)
+            return self.send(200, {"code": code, "expiresIn": PAIRING_CODE_TTL})
+        if p.endswith("/api/devices/claim"):
+            # POST: claim pairing code (called by kiosk/TV)
+            code = str(body.get("code", "")).strip().upper()
+            entry = _pairing_code_consume(code)
+            if not entry:
+                return self.send(400, {"error": "Invalid or expired code"})
+            _device_register(entry["deviceId"], entry["name"], entry["type"])
+            return self.send(200, {"deviceId": entry["deviceId"], "name": entry["name"]})
+        if p.endswith("/api/devices/heartbeat"):
+            # POST: device heartbeat
+            device_id = str(body.get("deviceId", "")).strip()
+            if not device_id:
+                return self.send(400, {"error": "deviceId required"})
+            _device_heartbeat(device_id)
+            return self.send(200, {"ok": True})
         if p.endswith("/yt/cast/send"):
             return self.send(*cast_send(body))
         if p.endswith("/yt/party/create"):
@@ -8291,6 +8996,25 @@ class H(BaseHTTPRequestHandler):
             return self.send(*ytlib_post(p, body))
         self.send(404, {"error": "not found"})
 
+    def do_DELETE(self):
+        self.__dict__.pop("_basic", None)
+        _req.user = self.cookie_user() if ACCOUNTS else None
+        p = self.path.split("?")[0].rstrip("/")
+        if self.basic_guard(p):
+            return
+        if self.cross_site(p) or self.needs_sign_in(p):
+            self.close_connection = True
+            return
+        if p.endswith("/api/playlist"):
+            with playlist_lock:
+                _playlist_save([])
+            _playlist_broadcast("clear", {"items": [], "enriched": []})
+            return self.send(200, {"items": [], "cleared": True})
+        if p.startswith("/api/devices/"):
+            device_id = p.split("/")[-1]
+            _device_unregister(device_id)
+            return self.send(200, {"ok": True, "deviceId": device_id})
+        self.send(404, {"error": "not found"})
 
     def _pipe_resume(self, req, resp, code, hdrs, t0):
         """Copy an upstream body to the client, resuming with Range when the

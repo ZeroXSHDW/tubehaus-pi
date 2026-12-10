@@ -904,6 +904,859 @@ export async function pair(page) {
   }
 }
 
+// ---------------------------------------------------------------- searchPhone (QR-driven phone control)
+export async function searchPhone(page) {
+  const sp = new URLSearchParams(location.search);
+  const castId = sp.get("cast") || "";
+  const origin = location.origin;
+  const apiBase = origin;
+
+  page.innerHTML = `
+    <div class="search-phone-page">
+      <header class="sp-header">
+        <h1>${$t("TV로 보내기")}</h1>
+        <div class="sp-device" id="sp-device-status">${$t("연결 중...")}</div>
+      </header>
+      <form class="sp-search" onsubmit="return false">
+        <div class="sp-search-wrapper">
+          <input type="search" id="sp-q" placeholder="${$t("검색어 입력...")}" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
+          <button type="button" class="sp-voice" id="sp-voice" aria-label="${$t("음성 검색")}">${icon("mic", "lg")}</button>
+          <button type="submit" class="sp-go">${icon("search")}</button>
+        </div>
+      </form>
+      <div class="sp-history" id="sp-history" hidden></div>
+      <div class="sp-sugg" hidden></div>
+      <p class="sp-note" hidden>${$t("검색어를 입력하면 영상을 찾을 수 있어요")}</p>
+      <div class="sp-results"></div>
+      <button class="pill sp-more" hidden>${$t("더 불러오기")}</button>
+      <div class="sp-playlist">
+        <h3>${$t("재생 목록")}</h3>
+        <div class="sp-pl-items"></div>
+      </div>
+      <div class="sp-controls">
+        <div class="sp-control-row">
+          <button class="sp-ctrl-btn" data-action="prev" aria-label="${$t("이전")}">${icon("skip-previous", "lg")}</button>
+          <button class="sp-ctrl-btn sp-ctrl-main" data-action="toggle" aria-label="${$t("재생/일시정지")}">${icon("play", "lg")}</button>
+          <button class="sp-ctrl-btn" data-action="next" aria-label="${$t("다음")}">${icon("skip-next", "lg")}</button>
+        </div>
+        <div class="sp-control-row">
+          <label class="sp-vol-label">${icon("volume-2")}</label>
+          <input type="range" class="sp-vol-slider" min="0" max="1" step="0.1" value="1" aria-label="${$t("음량")}">
+          <label class="sp-vol-label">${icon("volume-up")}</label>
+        </div>
+        <div class="sp-control-row">
+          <button class="sp-ctrl-btn" data-action="clear" aria-label="${$t("재생 목록 비우기")}">${icon("trash-2", "sm")} ${$t("비우기")}</button>
+          <button class="sp-ctrl-btn" data-action="disconnect" aria-label="${$t("연결 해제")}">${icon("link-2", "sm")} ${$t("해제")}</button>
+        </div>
+      </div>
+      <style>
+        .search-phone-page { max-width: 640px; margin: 0 auto; padding: 16px 12px 80px; }
+        .sp-header { text-align: center; margin-bottom: 16px; }
+        .sp-header h1 { font-size: 22px; margin: 0 0 4px; }
+        .sp-device { font-size: 13px; color: var(--fg2); }
+        .sp-device code { background: var(--bg2); padding: 1px 6px; border-radius: 4px; font-size: 12px; }
+        .sp-device.connected { color: var(--accent); }
+        .sp-device.disconnected { color: var(--fg3); }
+        .sp-search { display: flex; gap: 8px; margin-bottom: 12px; }
+        .sp-search-wrapper { display: flex; gap: 8px; flex: 1; }
+        .sp-search-wrapper input { flex: 1; height: 44px; padding: 0 14px; font-size: 16px; border: 1px solid var(--bd); border-radius: 22px; background: var(--bg); color: var(--fg); }
+        .sp-search-wrapper input:focus { outline: none; border-color: var(--accent); }
+        .sp-voice { width: 44px; height: 44px; border-radius: 50%; border: none; background: var(--bg2); color: var(--fg); display: flex; align-items: center; justify-content: center; }
+        .sp-voice:active { background: var(--bg3); }
+        .sp-voice.listening { background: var(--accent); color: var(--accent-fg); animation: sp-pulse 1s infinite; }
+        @keyframes sp-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.6; } }
+        .sp-go { width: 44px; height: 44px; border-radius: 50%; border: none; background: var(--accent); color: var(--accent-fg); display: flex; align-items: center; justify-content: center; }
+        .sp-go:active { transform: scale(0.96); }
+        .sp-history { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; padding: 4px 0; }
+        .sp-history-chip { padding: 6px 12px; background: var(--bg2); border: 1px solid var(--bd); border-radius: 16px; font-size: 13px; color: var(--fg); white-space: nowrap; }
+        .sp-history-chip:active { background: var(--bg3); }
+        .sp-sugg { position: absolute; left: 12px; right: 12px; background: var(--bg); border: 1px solid var(--bd); border-radius: 12px; margin-top: -1px; max-height: 240px; overflow: auto; z-index: 10; }
+        .sp-sugg div { padding: 12px 16px; font-size: 15px; }
+        .sp-sugg div:active { background: var(--bg2); }
+        .sp-note { text-align: center; color: var(--fg2); padding: 24px; }
+        .sp-results { display: grid; gap: 10px; }
+        .sp-card { display: flex; gap: 12px; padding: 10px; background: var(--bg2); border-radius: 12px; border: 1px solid var(--bd); }
+        .sp-card:active { background: var(--bg3); }
+        .sp-thumb { width: 120px; height: 68px; border-radius: 8px; flex-shrink: 0; object-fit: cover; background: var(--bg3); }
+        .sp-info { flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: center; }
+        .sp-title { font-size: 14px; font-weight: 500; line-height: 1.3; margin-bottom: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .sp-meta { font-size: 12px; color: var(--fg2); display: flex; gap: 12px; }
+        .sp-card-actions { display: flex; flex-direction: column; gap: 8px; }
+        .sp-add { width: 36px; height: 36px; border-radius: 50%; border: none; background: var(--accent); color: var(--accent-fg); display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
+        .sp-add:active { transform: scale(0.92); }
+        .sp-add.added { background: var(--fg3); }
+        .sp-add-next { width: 36px; height: 36px; border-radius: 50%; border: none; background: var(--bg2); color: var(--fg); display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
+        .sp-add-next:active { transform: scale(0.92); background: var(--bg3); }
+        .sp-add-next.added { background: var(--fg3); color: var(--accent-fg); }
+        .sp-more { width: 100%; margin-top: 12px; }
+        .sp-playlist { margin-top: 24px; padding-top: 16px; border-top: 1px solid var(--bd); }
+        .sp-playlist h3 { font-size: 15px; margin: 0 0 12px; }
+        .sp-pl-items { display: flex; flex-direction: column; gap: 8px; }
+        .sp-pl-item { display: flex; gap: 10px; padding: 8px; background: var(--bg2); border-radius: 8px; border: 1px solid var(--bd); font-size: 13px; }
+        .sp-pl-thumb { width: 64px; height: 36px; border-radius: 4px; flex-shrink: 0; object-fit: cover; }
+        .sp-pl-title { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .sp-pl-del { width: 28px; height: 28px; border-radius: 50%; border: none; background: transparent; color: var(--fg2); display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
+        .sp-pl-del:active { background: var(--bg3); color: var(--fg); }
+        .sp-pl-drag { width: 32px; height: 32px; border-radius: 50%; border: none; background: transparent; color: var(--fg3); display: flex; align-items: center; justify-content: center; flex-shrink: 0; cursor: grab; }
+        .sp-pl-drag:active { background: var(--bg3); color: var(--fg); cursor: grabbing; }
+        .sp-pl-item.dragging { opacity: 0.5; }
+        .sp-pl-item.over { border-color: var(--accent); background: var(--bg3); }
+        .sp-controls { position: fixed; bottom: 0; left: 0; right: 0; padding: 12px 16px 24px; background: linear-gradient(to top, var(--bg), transparent); z-index: 100; }
+        .sp-control-row { display: flex; align-items: center; justify-content: center; gap: 16px; margin-bottom: 12px; }
+        .sp-ctrl-btn { width: 56px; height: 56px; border-radius: 50%; border: none; background: var(--bg2); color: var(--fg); display: flex; align-items: center; justify-content: center; box-shadow: 0 2px 8px rgba(0,0,0,0.3); }
+        .sp-ctrl-btn:active { transform: scale(0.92); background: var(--bg3); }
+        .sp-ctrl-btn.sp-ctrl-main { width: 64px; height: 64px; background: var(--accent); color: var(--accent-fg); }
+        .sp-ctrl-btn[data-action="clear"] { width: auto; height: 40px; border-radius: 20px; padding: 0 16px; background: var(--bg3); color: var(--fg2); font-size: 13px; gap: 6px; }
+        .sp-vol-label { color: var(--fg2); font-size: 20px; }
+        .sp-vol-slider { flex: 1; max-width: 200px; accent-color: var(--accent); }
+      </style>
+    </div>
+  `;
+
+  const qInput = $("#sp-q", page);
+  const suggBox = $(".sp-sugg", page);
+  const resultsBox = $(".sp-results", page);
+  const note = $(".sp-note", page);
+  const moreBtn = $(".sp-more", page);
+  const plItems = $(".sp-pl-items", page);
+  const deviceStatusEl = $("#sp-device-status", page);
+  let pg = 1;
+  let loading = false;
+  let currentQuery = "";
+  let suggestions = [];
+  let evtSource = null;
+  let deviceId = castId;
+
+  // Load QRCode library for suggestions (optional)
+  if (!window.QRCode) {
+    const script = document.createElement('script');
+    script.src = '/y/lib/qrcode.min.js';
+    document.head.appendChild(script);
+  }
+
+  function updateDeviceStatus(connected) {
+    if (!deviceStatusEl) return;
+    if (connected) {
+      deviceStatusEl.textContent = `${$t("연결됨:")} ${deviceId}`;
+      deviceStatusEl.classList.add("connected");
+      deviceStatusEl.classList.remove("disconnected");
+    } else {
+      deviceStatusEl.textContent = `${$t("연결 끊김")} — ${$t("QR을 다시 스캔하세요")}`;
+      deviceStatusEl.classList.add("disconnected");
+      deviceStatusEl.classList.remove("connected");
+    }
+  }
+
+  async function registerDevice() {
+    if (!deviceId) return;
+    try {
+      await fetch(`${apiBase}/api/devices/pair`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify({ deviceId, name: navigator.userAgent.slice(0, 50), type: "phone" })
+      });
+      // Start heartbeat
+      setInterval(async () => {
+        try {
+          await fetch(`${apiBase}/api/devices/heartbeat`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            credentials: "same-origin",
+            body: JSON.stringify({ deviceId })
+          });
+        } catch {}
+      }, 30000);
+      updateDeviceStatus(true);
+    } catch (e) {
+      console.warn("Device registration failed", e);
+      updateDeviceStatus(false);
+    }
+  }
+
+  // Voice search
+  const voiceBtn = $("#sp-voice", page);
+  const historyEl = $("#sp-history", page);
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) {
+    voiceBtn.style.display = "none";
+  } else {
+    voiceBtn.onclick = () => {
+      const recognition = new SR();
+      recognition.lang = LOCALE;
+      recognition.interimResults = true;
+      voiceBtn.classList.add("listening");
+      recognition.onresult = (e) => {
+        const transcript = [...e.results].map(r => r[0].transcript).join("");
+        qInput.value = transcript;
+        if (e.results[e.results.length - 1].isFinal) {
+          voiceBtn.classList.remove("listening");
+          doSearch(transcript);
+        }
+      };
+      recognition.onerror = () => {
+        voiceBtn.classList.remove("listening");
+      };
+      recognition.onend = () => {
+        voiceBtn.classList.remove("listening");
+      };
+      recognition.start();
+    };
+  }
+
+  // Search history
+  function loadHistory() {
+    try {
+      const history = JSON.parse(localStorage.getItem("yt.sh") || "[]");
+      if (!history.length) { historyEl.hidden = true; return; }
+      historyEl.innerHTML = history.slice(0, 8).map(q => `
+        <button class="sp-history-chip" data-q="${esc(q)}">${esc(q)}</button>
+      `).join("");
+      historyEl.hidden = false;
+    } catch {}
+  }
+
+  function saveHistory(query) {
+    if (!query.trim()) return;
+    try {
+      const history = JSON.parse(localStorage.getItem("yt.sh") || "[]");
+      const filtered = history.filter(q => q !== query);
+      filtered.unshift(query);
+      localStorage.setItem("yt.sh", JSON.stringify(filtered.slice(0, 20)));
+      loadHistory();
+    } catch {}
+  }
+
+  historyEl.addEventListener("click", (e) => {
+    const chip = e.target.closest(".sp-history-chip");
+    if (chip) {
+      qInput.value = chip.dataset.q;
+      doSearch(chip.dataset.q);
+    }
+  });
+
+  function connectSSE() {
+    if (evtSource) {
+      evtSource.close();
+    }
+    evtSource = new EventSource(`${apiBase}/api/playlist/stream`, { withCredentials: true });
+    evtSource.onmessage = (e) => {
+      // ignore raw messages without event type
+    };
+    evtSource.addEventListener("init", (e) => {
+      const data = JSON.parse(e.data);
+      renderPlaylist(data.enriched || data.items || []);
+    });
+    evtSource.addEventListener("add", (e) => {
+      const data = JSON.parse(e.data);
+      renderPlaylist(data.enriched || data.items || []);
+    });
+    evtSource.addEventListener("reorder", (e) => {
+      const data = JSON.parse(e.data);
+      renderPlaylist(data.enriched || data.items || []);
+    });
+    evtSource.addEventListener("clear", (e) => {
+      const data = JSON.parse(e.data);
+      renderPlaylist(data.enriched || data.items || []);
+    });
+    evtSource.onerror = () => {
+      // EventSource auto-reconnects, but we can force a reconnect after a delay
+      setTimeout(connectSSE, 2000);
+    };
+  }
+
+  function renderPlaylist(items) {
+    if (!items.length) {
+      plItems.innerHTML = `<p style="color:var(--fg2);font-size:13px;text-align:center;padding:16px;">${$t("재생 목록이 비어 있어요")}</p>`;
+      return;
+    }
+    plItems.innerHTML = items.map((item, idx) => {
+      const vid = item.videoId || item;
+      const title = item.title || vid;
+      const thumb = item.thumbnail || `https://i.ytimg.com/vi/${esc(vid)}/hqdefault.jpg`;
+      return `
+        <div class="sp-pl-item" data-vid="${esc(vid)}" data-idx="${idx}" draggable="true">
+          <button class="sp-pl-drag" aria-label="${$t("순서 변경")}" draggable="true">${icon("grip-vertical", "sm")}</button>
+          <img class="sp-pl-thumb" src="${esc(thumb)}" alt="" loading="lazy">
+          <span class="sp-pl-title" title="${esc(title)}">${esc(title)}</span>
+          <button class="sp-pl-del" data-vid="${esc(vid)}" aria-label="${$t("삭제")}">${icon("close", "sm")}</button>
+        </div>
+      `;
+    }).join("");
+    setupDragAndDrop();
+  }
+
+  let dragSrcEl = null;
+  function setupDragAndDrop() {
+    const items = $$(".sp-pl-item", plItems);
+    items.forEach((item) => {
+      item.addEventListener("dragstart", handleDragStart);
+      item.addEventListener("dragend", handleDragEnd);
+      item.addEventListener("dragover", handleDragOver);
+      item.addEventListener("drop", handleDrop);
+      item.addEventListener("dragenter", handleDragEnter);
+      item.addEventListener("dragleave", handleDragLeave);
+    });
+  }
+
+  function handleDragStart(e) {
+    dragSrcEl = e.target.closest(".sp-pl-item");
+    if (!dragSrcEl) return;
+    e.dataTransfer.effectAllowed = "move";
+    e.dataTransfer.setData("text/plain", dragSrcEl.dataset.idx);
+    dragSrcEl.classList.add("dragging");
+  }
+
+  function handleDragEnd(e) {
+    const items = $$(".sp-pl-item", plItems);
+    items.forEach((item) => item.classList.remove("dragging", "over"));
+    dragSrcEl = null;
+  }
+
+  function handleDragOver(e) {
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "move";
+  }
+
+  function handleDragEnter(e) {
+    const target = e.target.closest(".sp-pl-item");
+    if (target && target !== dragSrcEl) {
+      target.classList.add("over");
+    }
+  }
+
+  function handleDragLeave(e) {
+    const target = e.target.closest(".sp-pl-item");
+    if (target) {
+      target.classList.remove("over");
+    }
+  }
+
+  async function handleDrop(e) {
+    e.preventDefault();
+    const target = e.target.closest(".sp-pl-item");
+    if (!target || !dragSrcEl || target === dragSrcEl) return;
+    
+    const fromIdx = parseInt(dragSrcEl.dataset.idx, 10);
+    const toIdx = parseInt(target.dataset.idx, 10);
+    
+    if (fromIdx === toIdx) return;
+    
+    const ok = await reorderPlaylist(fromIdx, toIdx);
+    if (!ok) {
+      // Re-render to reset visual state
+      renderPlaylist($$(".sp-pl-item", plItems).map(el => el.dataset.vid));
+    }
+  }
+
+  async function addToPlaylist(vid) {
+    try {
+      const r = await fetch(`${apiBase}/api/playlist`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify({ videoId: vid })
+      });
+      return r.ok;
+    } catch (e) {
+      console.error("Failed to add to playlist", e);
+      return false;
+    }
+  }
+
+  async function removeFromPlaylist(vid) {
+    // Send remove action (not fully implemented on server yet, but will be)
+    try {
+      const r = await fetch(`${apiBase}/api/playlist`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify({ action: "remove", videoId: vid })
+      });
+      return r.ok;
+    } catch (e) {
+      console.error("Failed to remove from playlist", e);
+      return false;
+    }
+  }
+
+  async function reorderPlaylist(fromIdx, toIdx) {
+    try {
+      const r = await fetch(`${apiBase}/api/playlist/reorder`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify({ from: fromIdx, to: toIdx })
+      });
+      return r.ok;
+    } catch (e) {
+      console.error("Failed to reorder playlist", e);
+      return false;
+    }
+  }
+
+  async function addToPlaylistNext(vid) {
+    // Add video to position 1 (play next)
+    try {
+      const r = await fetch(`${apiBase}/api/playlist`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify({ videoId: vid, insertAt: 1 })
+      });
+      return r.ok;
+    } catch (e) {
+      console.error("Failed to add to playlist", e);
+      return false;
+    }
+  }
+
+  function showSuggestions(items) {
+    suggestions = items;
+    if (!items.length) { suggBox.hidden = true; return; }
+    suggBox.innerHTML = items.map((s, i) => `<div data-i="${i}">${esc(s)}</div>`).join("");
+    suggBox.hidden = false;
+  }
+
+  async function fetchSuggestions(query) {
+    if (!query.trim()) return;
+    try {
+      const r = await fetch(`${apiBase}/api/v1/search/suggestions?q=${encodeURIComponent(query)}&hl=${LOCALE}&gl=KR`, { credentials: "same-origin" });
+      if (r.ok) {
+        const d = await r.json();
+        showSuggestions(d.suggestions || []);
+      }
+    } catch { }
+  }
+
+  async function doSearch(query, pageNum = 1) {
+    currentQuery = query;
+    pg = pageNum;
+    loading = true;
+    moreBtn.hidden = true;
+    note.hidden = true;
+    if (pageNum === 1) resultsBox.innerHTML = "";
+
+    try {
+      const u = new URLSearchParams({ q: query, page: pageNum, region: REGION, type: "video", sort: "relevance" });
+      const r = await fetch(`${apiBase}/api/v1/search?${u}`, { credentials: "same-origin" });
+      if (!r.ok) throw new Error("Search failed");
+      const data = await r.json();
+      if (!loading) return; // stale
+      renderResults(data, pageNum === 1);
+      if (data.length >= 20) moreBtn.hidden = false;
+      if (pageNum === 1) saveHistory(query);
+    } catch (e) {
+      if (loading) {
+        resultsBox.innerHTML = `<p style="color:var(--fg2);text-align:center;padding:24px;">${esc(e.message)}</p>`;
+      }
+    } finally {
+      loading = false;
+    }
+  }
+
+  function renderResults(items, replace) {
+    const html = items.map((x) => {
+      const vid = x.videoId;
+      if (!vid) return "";
+      const title = esc(x.title || "");
+      const thumb = `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`;
+      const ch = esc(x.author || "");
+      const dur = x.lengthSeconds ? formatTime(x.lengthSeconds) : "";
+      const views = x.viewCount ? formatNumber(x.viewCount) : "";
+      return `
+        <div class="sp-card" data-vid="${vid}">
+          <img class="sp-thumb" src="${thumb}" alt="" loading="lazy">
+          <div class="sp-info">
+            <div class="sp-title">${title}</div>
+            <div class="sp-meta">
+              <span>${ch}</span>
+              ${dur ? `<span>${dur}</span>` : ""}
+              ${views ? `<span>${views} ${$t("회")}</span>` : ""}
+            </div>
+          </div>
+          <div class="sp-card-actions">
+            <button class="sp-add" data-vid="${vid}" aria-label="${$t("재생 목록에 추가")}">${icon("add", "sm")}</button>
+            <button class="sp-add-next" data-vid="${vid}" aria-label="${$t("다음에 재생")}">${icon("skip-next", "sm")}</button>
+          </div>
+        </div>
+      `;
+    }).join("");
+    if (replace) resultsBox.innerHTML = html;
+    else resultsBox.insertAdjacentHTML("beforeend", html);
+  }
+
+  function formatTime(s) {
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    const sec = s % 60;
+    return h ? `${h}:${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}` : `${m}:${String(sec).padStart(2, "0")}`;
+  }
+  function formatNumber(n) {
+    if (n >= 1e9) return (n / 1e9).toFixed(1) + "B";
+    if (n >= 1e6) return (n / 1e6).toFixed(1) + "M";
+    if (n >= 1e3) return (n / 1e3).toFixed(1) + "K";
+    return String(n);
+  }
+
+  // Event listeners
+  qInput.addEventListener("input", () => {
+    const v = qInput.value.trim();
+    if (!v) { showSuggestions([]); return; }
+    fetchSuggestions(v);
+  });
+
+  qInput.addEventListener("focus", () => {
+    const v = qInput.value.trim();
+    if (!v) showSuggestions(JSON.parse(localStorage.getItem("yt.sh") || "[]").slice(0, 8));
+    else fetchSuggestions(v);
+  });
+
+  document.addEventListener("click", (e) => {
+    if (!suggBox.contains(e.target) && e.target !== qInput) suggBox.hidden = true;
+  }, true);
+
+  suggBox.addEventListener("click", (e) => {
+    const item = e.target.closest("[data-i]");
+    if (item) {
+      qInput.value = suggestions[+item.dataset.i];
+      suggBox.hidden = true;
+      doSearch(qInput.value);
+    }
+  });
+
+  qInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      suggBox.hidden = true;
+      doSearch(qInput.value.trim());
+    }
+  });
+
+  resultsBox.addEventListener("click", async (e) => {
+    const addBtn = e.target.closest(".sp-add");
+    if (addBtn) {
+      const vid = addBtn.dataset.vid;
+      addBtn.disabled = true;
+      const ok = await addToPlaylist(vid);
+      if (ok) {
+        addBtn.classList.add("added");
+        addBtn.innerHTML = `${icon("check", "sm")}`;
+        setTimeout(() => {
+          addBtn.classList.remove("added");
+          addBtn.innerHTML = `${icon("add", "sm")}`;
+          addBtn.disabled = false;
+        }, 1500);
+      } else {
+        addBtn.disabled = false;
+      }
+      return;
+    }
+    const addNextBtn = e.target.closest(".sp-add-next");
+    if (addNextBtn) {
+      const vid = addNextBtn.dataset.vid;
+      addNextBtn.disabled = true;
+      const ok = await addToPlaylistNext(vid);
+      if (ok) {
+        addNextBtn.classList.add("added");
+        addNextBtn.innerHTML = `${icon("check", "sm")}`;
+        setTimeout(() => {
+          addNextBtn.classList.remove("added");
+          addNextBtn.innerHTML = `${icon("skip-next", "sm")}`;
+          addNextBtn.disabled = false;
+        }, 1500);
+      } else {
+        addNextBtn.disabled = false;
+      }
+    }
+  });
+
+  plItems.addEventListener("click", async (e) => {
+    const delBtn = e.target.closest(".sp-pl-del");
+    if (delBtn) {
+      const vid = delBtn.dataset.vid;
+      // For now just reload playlist (DELETE not implemented)
+      await removeFromPlaylist(vid);
+    }
+  });
+
+  // Control panel event listeners
+  const toggleBtn = $("[data-action=toggle]", page);
+  const prevBtn = $("[data-action=prev]", page);
+  const nextBtn = $("[data-action=next]", page);
+  const clearBtn = $("[data-action=clear]", page);
+  const disconnectBtn = $("[data-action=disconnect]", page);
+  const volSlider = $(".sp-vol-slider", page);
+
+  async function sendControl(action, extra = {}) {
+    try {
+      await fetch(`${apiBase}/api/playlist/control`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify({ action, ...extra })
+      });
+    } catch (e) {
+      console.error("Control failed", e);
+    }
+  }
+
+  let isPlaying = true;
+  toggleBtn.onclick = () => {
+    isPlaying = !isPlaying;
+    toggleBtn.innerHTML = isPlaying ? `${icon("pause", "lg")}` : `${icon("play", "lg")}`;
+    sendControl("toggle");
+  };
+  prevBtn.onclick = () => sendControl("prev");
+  nextBtn.onclick = () => sendControl("next");
+  clearBtn.onclick = () => {
+    if (confirm($t("재생 목록을 모두 비우시겠어요?"))) {
+      sendControl("clear");
+    }
+  };
+  disconnectBtn.onclick = () => {
+    if (confirm($t("TV 연결을 해제하시겠어요?"))) {
+      updateDeviceStatus(false);
+      deviceId = null;
+      // Navigate back to home
+      navigate("/");
+    }
+  };
+  volSlider.oninput = (e) => {
+    const level = parseFloat(e.target.value);
+    sendControl("volume", { level });
+  };
+
+  moreBtn.onclick = () => doSearch(currentQuery, pg + 1);
+
+  // Initial load - register device and connect to SSE for real-time updates
+  registerDevice();
+  connectSSE();
+  if (qInput.value.trim()) doSearch(qInput.value.trim());
+
+  // Cleanup on page unload
+  pageCleanup.push(() => {
+    if (evtSource) {
+      evtSource.close();
+      evtSource = null;
+    }
+  });
+}
+
+// ---------------------------------------------------------------- playlistPlayer (TV/kiosk playlist player)
+export async function playlistPlayer(page) {
+  const apiBase = location.origin;
+  let currentVid = null;
+  let playerReady = false;
+  let evtSource = null;
+
+  page.innerHTML = `
+    <div class="pl-player-page">
+      <div class="pl-player-header">
+        <h1>${$t("재생 목록 플레이어")}</h1>
+        <div class="pl-status">${$t("재생 목록 불러오는 중...")}</div>
+      </div>
+      <div class="pl-video-area">
+        <iframe id="pl-frame" src="about:blank" allow="autoplay; fullscreen; picture-in-picture" allowfullscreen></iframe>
+        <div class="pl-overlay" hidden>
+          <div class="pl-spinner"></div>
+          <p>${$t("다음 영상 준비 중...")}</p>
+        </div>
+      </div>
+      <div class="pl-playlist">
+        <h3>${$t("대기열")}</h3>
+        <div class="pl-items"></div>
+      </div>
+      <style>
+        .pl-player-page { height: 100vh; display: flex; flex-direction: column; background: #000; color: #fff; overflow: hidden; }
+        .pl-player-header { padding: 12px 16px; background: rgba(0,0,0,0.9); border-bottom: 1px solid #333; flex-shrink: 0; }
+        .pl-player-header h1 { margin: 0; font-size: 18px; }
+        .pl-status { font-size: 13px; color: #aaa; margin-top: 4px; }
+        .pl-video-area { flex: 1; position: relative; background: #000; }
+        .pl-video-area iframe { width: 100%; height: 100%; border: none; background: #000; }
+        .pl-overlay { position: absolute; inset: 0; background: rgba(0,0,0,0.8); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; z-index: 10; }
+        .pl-spinner { width: 40px; height: 40px; border: 3px solid #333; border-top-color: #1DB954; border-radius: 50%; animation: pl-spin 1s linear infinite; }
+        @keyframes pl-spin { to { transform: rotate(360deg); } }
+        .pl-playlist { padding: 12px 16px; background: rgba(0,0,0,0.9); border-top: 1px solid #333; max-height: 30vh; overflow-y: auto; flex-shrink: 0; }
+        .pl-playlist h3 { margin: 0 0 8px; font-size: 14px; color: #aaa; }
+        .pl-items { display: flex; flex-direction: column; gap: 6px; }
+        .pl-item { display: flex; gap: 10px; padding: 8px; background: #111; border-radius: 8px; border: 1px solid #222; font-size: 13px; transition: all 0.2s; }
+        .pl-item.playing { border-color: #1DB954; background: #0a1a0a; }
+        .pl-item.playing .pl-item-title { color: #1DB954; }
+        .pl-item-thumb { width: 80px; height: 45px; border-radius: 4px; flex-shrink: 0; object-fit: cover; }
+        .pl-item-info { flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: center; }
+        .pl-item-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 500; }
+        .pl-item-meta { font-size: 11px; color: #888; margin-top: 2px; }
+      </style>
+    </div>
+  `;
+
+  const frame = $("#pl-frame", page);
+  const overlay = $(".pl-overlay", page);
+  const statusEl = $(".pl-status", page);
+  const itemsEl = $(".pl-items", page);
+
+  function showOverlay(show) {
+    overlay.hidden = !show;
+  }
+
+  function setStatus(text) {
+    statusEl.textContent = text;
+  }
+
+  function renderPlaylist(items) {
+    if (!items.length) {
+      itemsEl.innerHTML = `<p style="color:#888;font-size:13px;text-align:center;padding:16px;">${$t("재생 목록이 비어 있어요")}</p>`;
+      setStatus($t("재생 목록이 비어 있어요 · 휴대폰에서 영상을 추가하세요"));
+      return;
+    }
+    itemsEl.innerHTML = items.map((item, idx) => {
+      const vid = item.videoId || item;
+      const title = item.title || vid;
+      const thumb = item.thumbnail || `https://i.ytimg.com/vi/${esc(vid)}/hqdefault.jpg`;
+      return `
+        <div class="pl-item${idx === 0 && !currentVid ? ' playing' : ''}" data-vid="${esc(vid)}" data-idx="${idx}">
+          <img class="pl-item-thumb" src="${esc(thumb)}" alt="" loading="lazy">
+          <div class="pl-item-info">
+            <span class="pl-item-title">${esc(title)}</span>
+            <span class="pl-item-meta">${idx === 0 ? $t("재생 중") : $t("{0}번째 대기", idx + 1)}</span>
+          </div>
+        </div>
+      `;
+    }).join("");
+  }
+
+  function playVideo(vid) {
+    currentVid = vid;
+    setStatus($t("재생 중: {0}", vid));
+    showOverlay(true);
+    frame.src = `${apiBase}/watch?v=${vid}&autoplay=1`;
+    
+    // Mark as playing in the list
+    $$(".pl-item", itemsEl).forEach((el) => {
+      el.classList.toggle("playing", el.dataset.vid === vid);
+      const meta = el.querySelector(".pl-item-meta");
+      if (meta) meta.textContent = el.dataset.vid === vid ? $t("재생 중") : $t("{0}번째 대기", +el.dataset.idx + 1);
+    });
+  }
+
+  function playNext() {
+    const items = $$(".pl-item", itemsEl);
+    let currentIdx = -1;
+    items.forEach((el, idx) => {
+      if (el.dataset.vid === currentVid) currentIdx = idx;
+    });
+    if (currentIdx >= 0 && currentIdx + 1 < items.length) {
+      playVideo(items[currentIdx + 1].dataset.vid);
+    } else if (items.length > 0) {
+      // Loop to first
+      playVideo(items[0].dataset.vid);
+    }
+  }
+
+  function connectSSE() {
+    if (evtSource) {
+      evtSource.close();
+    }
+    evtSource = new EventSource(`${apiBase}/api/playlist/stream`, { withCredentials: true });
+    evtSource.addEventListener("init", (e) => {
+      const data = JSON.parse(e.data);
+      const items = data.enriched || data.items || [];
+      renderPlaylist(items);
+      if (items.length > 0 && !currentVid) {
+        playVideo(items[0].videoId || items[0]);
+      }
+    });
+    evtSource.addEventListener("add", (e) => {
+      const data = JSON.parse(e.data);
+      const items = data.enriched || data.items || [];
+      renderPlaylist(items);
+      if (!currentVid && items.length > 0) {
+        playVideo(items[0].videoId || items[0]);
+      }
+    });
+    evtSource.addEventListener("reorder", (e) => {
+      const data = JSON.parse(e.data);
+      renderPlaylist(data.enriched || data.items || []);
+    });
+    evtSource.addEventListener("clear", (e) => {
+      const data = JSON.parse(e.data);
+      renderPlaylist(data.enriched || data.items || []);
+      currentVid = null;
+      showOverlay(true);
+      frame.src = "about:blank";
+    });
+    evtSource.addEventListener("control", (e) => {
+      const data = JSON.parse(e.data);
+      handleControl(data);
+    });
+    evtSource.onerror = () => {
+      setTimeout(connectSSE, 2000);
+    };
+  }
+
+  function handleControl(data) {
+    const action = data.action;
+    const frameWin = frame.contentWindow;
+    if (!frameWin) return;
+    
+    switch (action) {
+      case "toggle":
+        frameWin.postMessage({ type: "tubehaus:toggle" }, apiBase);
+        break;
+      case "seek":
+        frameWin.postMessage({ type: "tubehaus:seek", t: data.t }, apiBase);
+        break;
+      case "next":
+        playNext();
+        break;
+      case "prev":
+        playPrev();
+        break;
+      case "volume":
+        frameWin.postMessage({ type: "tubehaus:volume", level: data.level }, apiBase);
+        break;
+      case "playIndex":
+        const items = $$(".pl-item", itemsEl);
+        if (data.index >= 0 && data.index < items.length) {
+          playVideo(items[data.index].dataset.vid);
+        }
+        break;
+    }
+  }
+
+  function playPrev() {
+    const items = $$(".pl-item", itemsEl);
+    let currentIdx = -1;
+    items.forEach((el, idx) => {
+      if (el.dataset.vid === currentVid) currentIdx = idx;
+    });
+    if (currentIdx > 0) {
+      playVideo(items[currentIdx - 1].dataset.vid);
+    } else if (items.length > 0) {
+      // Loop to last
+      playVideo(items[items.length - 1].dataset.vid);
+    }
+  }
+
+  // Handle iframe load
+  frame.onload = () => {
+    showOverlay(false);
+    playerReady = true;
+  };
+
+  // Connect to SSE for real-time updates
+  connectSSE();
+
+  // Cleanup on page unload
+  pageCleanup.push(() => {
+    if (evtSource) {
+      evtSource.close();
+      evtSource = null;
+    }
+  });
+}
+
 // ---------------------------------------------------------------- settings
 export function settingsPage(page) {
   const S = settings;

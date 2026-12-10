@@ -9,6 +9,7 @@ import os
 import pathlib
 import platform
 import re
+import shutil
 import tempfile
 import threading
 import time
@@ -1151,6 +1152,361 @@ class TopicPages(unittest.TestCase):
             self.assertIn("error", ts.topic_page({"key": "live", "region": "KR", "hl": "ko"}))
         finally:
             ts.yt_browse = real
+
+
+class HubTests(unittest.TestCase):
+    """Genre hubs: seed channels + curated search, mode filtering, snapshot archive, caching."""
+
+    def setUp(self):
+        ts.hub_cache.clear()
+        self._snap = ts.HUB_SNAP
+        self._dir = tempfile.mkdtemp(prefix="th-hubsnap-")
+        ts.HUB_SNAP = os.path.join(self._dir, "hub-snapshots.json")
+        self._prof = ts.HUB_PROFILE_FILE
+        ts.HUB_PROFILE_FILE = os.path.join(self._dir, "hub-profile.txt")
+        self._real_ch = ts.eng_channel_tab
+        ts.eng_channel_tab = lambda *a, **k: {"videos": []}   # no network in tests
+
+    def tearDown(self):
+        ts.HUB_SNAP = self._snap
+        ts.HUB_PROFILE_FILE = self._prof
+        ts.eng_channel_tab = self._real_ch
+        shutil.rmtree(self._dir, ignore_errors=True)
+
+    def _make_video(self, vid, length=180, views=1000, short=False, live_now=False):
+        return {
+            "type": "video",
+            "videoId": vid,
+            "title": f"Video {vid}",
+            "author": "Test Channel",
+            "authorId": "UC" + "a" * 22,
+            "lengthSeconds": length,
+            "viewCount": views,
+            "viewCountText": f"{views} views",
+            "published": int(time.time()) - 86400,
+            "publishedText": "1 day ago",
+            "liveNow": live_now,
+            "short": short,
+            "videoThumbnails": [],
+            "authorThumbnails": [],
+            "description": "",
+            "descriptionHtml": "",
+            "authorVerified": False,
+            "authorUrl": "/channel/UC" + "a" * 22,
+            "premium": False,
+            "isUpcoming": False,
+            "premiereTimestamp": 0,
+            "isNew": False,
+            "is4k": False,
+            "is8k": False,
+            "isVr180": False,
+            "isVr360": False,
+            "is3d": False,
+            "hasCaptions": False,
+        }
+
+    def test_unknown_hub(self):
+        self.assertEqual(ts.hub_page({"key": "nope"}), {"error": "unknown hub"})
+
+    def test_unknown_mode(self):
+        self.assertEqual(ts.hub_page({"key": "us-rap", "mode": "weird"}), {"error": "unknown mode"})
+
+    def test_hub_filter_dedupe_and_short_drop(self):
+        # Two queries return overlapping videos, one is a short
+        lists = [
+            [self._make_video("aaaaaaaaaaa", length=200), self._make_video("bbbbbbbbbbb", length=300)],
+            [self._make_video("aaaaaaaaaaa", length=200), self._make_video("ccccccccccc", length=400)],
+        ]
+        # Short video in second query
+        lists[1].append(self._make_video("ddddddddddd", length=30, short=True))
+        filtered = ts._hub_filter(lists, "us-rap", "now")
+        ids = [v["videoId"] for v in filtered]
+        self.assertEqual(len(filtered), 3)
+        self.assertIn("aaaaaaaaaaa", ids)
+        self.assertIn("bbbbbbbbbbb", ids)
+        self.assertIn("ccccccccccc", ids)
+        self.assertNotIn("ddddddddddd", ids)  # short dropped
+
+    def test_hub_filter_length_filter_rap(self):
+        # us-rap: min_len=60, max_len=900
+        lists = [
+            [self._make_video("short_vid", length=30)],      # too short
+            [self._make_video("good_vid", length=180)],       # ok
+            [self._make_video("long_vid", length=1000)],      # too long
+            [self._make_video("unknown_vid", length=0)],      # unknown length -> kept for rap
+        ]
+        filtered = ts._hub_filter(lists, "us-rap", "now")
+        ids = [v["videoId"] for v in filtered]
+        self.assertEqual(ids, ["good_vid", "unknown_vid"])
+
+    def test_hub_filter_drops_type_beat_and_upcoming(self):
+        beat = self._make_video("beat1", length=170)
+        beat["title"] = "Bad Guy Type Beat X 2026 | Free Rap Instrumental"
+        up = self._make_video("upcoming1", length=200)
+        up["isUpcoming"] = True
+        ok = self._make_video("ok1", length=200)
+        filtered = ts._hub_filter([[beat, up, ok]], "us-rap", "now")
+        self.assertEqual([v["videoId"] for v in filtered], ["ok1"])
+        # EDM has no such exclusion: sets are long anyway
+        beat2 = self._make_video("beat2", length=2000)
+        beat2["title"] = "Live Set Type Beat Session"   # contrived; exclusion is rap-only
+        self.assertEqual([v["videoId"] for v in ts._hub_filter([[beat2]], "edm-live", "now")], ["beat2"])
+        # ...but EDM streams drop ticket-sale countdowns
+        cd = self._make_video("countdown1", length=3600, live_now=True)
+        cd["title"] = "Awakenings Summer Festival - Ticket sale countdown"
+        self.assertEqual(ts._hub_filter([[cd]], "edm-live", "live"), [])
+
+    def test_hub_filter_edm_live_unknown_length_with_live_now(self):
+        # edm-live: min_len=1200, max_len=0 (no max), unknown length kept if liveNow
+        lists = [
+            [self._make_video("live_now", length=0, live_now=True)],   # kept
+            [self._make_video("not_live", length=0, live_now=False)],  # dropped
+            [self._make_video("long_enough", length=1500)],            # kept
+            [self._make_video("too_short", length=600)],               # dropped (<1200)
+        ]
+        filtered = ts._hub_filter(lists, "edm-live", "now")
+        ids = [v["videoId"] for v in filtered]
+        self.assertIn("live_now", ids)
+        self.assertIn("long_enough", ids)
+        self.assertNotIn("not_live", ids)
+        self.assertNotIn("too_short", ids)
+
+    def test_hub_filter_evergreen_sorts_by_views_desc(self):
+        lists = [
+            [self._make_video("low", length=200, views=100)],
+            [self._make_video("high", length=200, views=1000)],
+            [self._make_video("mid", length=200, views=500)],
+        ]
+        filtered = ts._hub_filter(lists, "us-rap", "evergreen")
+        ids = [v["videoId"] for v in filtered]
+        self.assertEqual(ids, ["high", "mid", "low"])
+
+    def test_hub_filter_now_preserves_interleaved_order(self):
+        # Round-robin: query1[0], query2[0], query1[1], query2[1], ...
+        lists = [
+            [self._make_video("q1_0", length=200), self._make_video("q1_1", length=200)],
+            [self._make_video("q2_0", length=200), self._make_video("q2_1", length=200)],
+        ]
+        filtered = ts._hub_filter(lists, "us-rap", "now")
+        ids = [v["videoId"] for v in filtered]
+        self.assertEqual(ids, ["q1_0", "q2_0", "q1_1", "q2_1"])
+
+    def test_hub_page_us_rap_now(self):
+        calls = []
+        real_eng_search = ts.eng_search
+        def fake_eng_search(params, hl, gl):
+            calls.append((params, hl, gl))
+            q = params.get("q", "")
+            if "american rap" in q:
+                return [self._make_video("us1", length=200, views=5000)]
+            elif "hip hop" in q:
+                return [self._make_video("us2", length=300, views=3000)]
+            elif "usa rap" in q:
+                return [self._make_video("us3", length=400, views=1000)]
+            return []
+        try:
+            ts.eng_search = fake_eng_search
+            result = ts.hub_page({"key": "us-rap", "mode": "now"})
+            self.assertEqual(result["key"], "us-rap")
+            self.assertEqual(result["mode"], "now")
+            self.assertEqual(result["region"], "US")
+            self.assertEqual(result["hl"], "en")
+            self.assertIn("generatedAt", result)
+            self.assertEqual(len(result["items"]), 3)
+            # Should be interleaved: q1[0], q2[0], q3[0]
+            ids = [v["videoId"] for v in result["items"]]
+            self.assertEqual(ids, ["us1", "us2", "us3"])
+            self.assertEqual(len(calls), 3)
+        finally:
+            ts.eng_search = real_eng_search
+
+    def test_hub_page_edm_live_mode(self):
+        calls = []
+        real_eng_search = ts.eng_search
+        def fake_eng_search(params, hl, gl):
+            calls.append((params, hl, gl))
+            q = params.get("q", "")
+            if "EDM live set" in q:
+                return [self._make_video("edm1", length=1500, live_now=True)]
+            elif "DJ set live festival" in q:
+                return [self._make_video("edm2", length=1800, live_now=True)]
+            elif "electronic music live set" in q:
+                return [self._make_video("edm3", length=2100, live_now=True)]
+            return []
+        try:
+            ts.eng_search = fake_eng_search
+            result = ts.hub_page({"key": "edm-live", "mode": "live"})
+            self.assertEqual(result["key"], "edm-live")
+            self.assertEqual(result["mode"], "live")
+            self.assertEqual(result["region"], "US")
+            self.assertEqual(len(result["items"]), 3)  # 3 queries
+            # Check that features=live was passed
+            for call in calls:
+                self.assertEqual(call[0].get("features"), "live")
+        finally:
+            ts.eng_search = real_eng_search
+
+    def test_hub_page_edm_now_includes_duration_long(self):
+        calls = []
+        real_eng_search = ts.eng_search
+        def fake_eng_search(params, hl, gl):
+            calls.append(params)
+            return [self._make_video("edm1", length=1500)]
+        try:
+            ts.eng_search = fake_eng_search
+            ts.hub_page({"key": "edm-live", "mode": "now"})
+            for params in calls:
+                self.assertEqual(params.get("duration"), "long")
+        finally:
+            ts.eng_search = real_eng_search
+
+    def test_hub_page_cache(self):
+        calls = []
+        real_eng_search = ts.eng_search
+        def fake_eng_search(params, hl, gl):
+            calls.append(params)
+            return [self._make_video("cached1", length=200)]
+        try:
+            ts.eng_search = fake_eng_search
+            ts.hub_page({"key": "us-rap", "mode": "now"})
+            ts.hub_page({"key": "us-rap", "mode": "now"})
+            # Second call should not call eng_search again
+            self.assertEqual(len(calls), 3)  # 3 queries, called only once
+        finally:
+            ts.eng_search = real_eng_search
+
+    def test_hub_page_fresh_bypasses_cache(self):
+        calls = []
+        real_eng_search = ts.eng_search
+        def fake_eng_search(params, hl, gl):
+            calls.append(params)
+            return [self._make_video("fresh1", length=200)]
+        try:
+            ts.eng_search = fake_eng_search
+            ts.hub_page({"key": "us-rap", "mode": "now"})
+            ts.hub_page({"key": "us-rap", "mode": "now"})                # cached
+            ts.hub_page({"key": "us-rap", "mode": "now", "fresh": "1"})  # rebuilt
+            self.assertEqual(len(calls), 6)  # 3 queries x 2 builds, the cached call skipped
+        finally:
+            ts.eng_search = real_eng_search
+
+    def test_hub_page_eng_search_failure_yields_empty(self):
+        calls = []
+        real_eng_search = ts.eng_search
+        def fake_eng_search(params, hl, gl):
+            calls.append(params)
+            q = params.get("q", "")
+            if "american rap" in q:
+                raise ts.EngError("YouTube down", 502)
+            elif "hip hop" in q:
+                return [self._make_video("us2", length=300)]
+            elif "usa rap" in q:
+                return [self._make_video("us3", length=400)]
+            return []
+        try:
+            ts.eng_search = fake_eng_search
+            result = ts.hub_page({"key": "us-rap", "mode": "now"})
+            # Should still return results from other queries
+            self.assertEqual(len(result["items"]), 2)  # 2 successful queries
+        finally:
+            ts.eng_search = real_eng_search
+
+    def test_hub_page_seed_channels_first_and_sorted_by_mode(self):
+        # Seed channels supply the first lists; "now" asks them for newest, "evergreen" for popular
+        seen_sorts = []
+        def fake_ch(cid, tab, qs, hl, gl):
+            seen_sorts.append(qs.get("sort_by"))
+            return {"videos": [self._make_video("seed-" + cid[-4:], length=200, views=777)]}
+        real_search = ts.eng_search
+        ts.eng_channel_tab = fake_ch
+        # A global mega-hit from generic search: kept in "now" as discovery,
+        # absent from rap "evergreen" (seed channels' popular tabs only).
+        ts.eng_search = lambda params, hl, gl: [self._make_video("global-hit", length=200, views=10 ** 9)]
+        try:
+            r = ts.hub_page({"key": "ru-rap", "mode": "now"})
+            self.assertTrue(r["items"])
+            self.assertTrue(all(v["videoId"].startswith("seed-") for v in r["items"][:len(ts.HUBS["ru-rap"]["channels"])]))
+            self.assertIn("global-hit", [v["videoId"] for v in r["items"]])
+            self.assertIn("newest", seen_sorts)
+            ts.hub_cache.clear()
+            r2 = ts.hub_page({"key": "ru-rap", "mode": "evergreen"})
+            self.assertIn("popular", seen_sorts)
+            self.assertNotIn("global-hit", [v["videoId"] for v in r2["items"]])
+        finally:
+            ts.eng_search = real_search
+
+    def test_hub_snapshot_record_and_evergreen_merge(self):
+        # Pure merge: archived items join fresh results, most-viewed first, _-fields stripped
+        fresh = [self._make_video("fresh1", length=200, views=100)]
+        arch = [dict(self._make_video("old1", length=200, views=9999), _firstSeen=123)]
+        merged = ts._hub_merge_archive(fresh, arch)
+        self.assertEqual([v["videoId"] for v in merged], ["old1", "fresh1"])
+        self.assertNotIn("_firstSeen", merged[0])
+        # Round trip: recording a "now" answer makes it appear in a later evergreen
+        ts._hub_snap_record("uk-rap", [dict(self._make_video("archived1", length=210, views=424242), title="Was Trending")])
+        self.assertEqual(ts._hub_snap_load()["uk-rap"][0]["videoId"], "archived1")
+        real_search = ts.eng_search
+        ts.eng_search = lambda params, hl, gl: [self._make_video("fresh2", length=200, views=5)]
+        try:
+            r = ts.hub_page({"key": "uk-rap", "mode": "evergreen"})
+            ids = [v["videoId"] for v in r["items"]]
+            self.assertIn("archived1", ids)
+            self.assertEqual(ids[0], "archived1")   # most-viewed first
+            self.assertEqual(r["archived"], 1)      # archive size reported to the client
+        finally:
+            ts.eng_search = real_search
+
+    def test_hub_filter_live_mode_liveNow_first(self):
+        lists = [[
+            self._make_video("vod1", length=3600, live_now=False),
+            self._make_video("live1", length=0, live_now=True),
+            self._make_video("vod2", length=3600, live_now=False),
+            self._make_video("live2", length=3600, live_now=True),
+        ]]
+        filtered = ts._hub_filter(lists, "edm-live", "live")
+        self.assertEqual([v["videoId"] for v in filtered], ["live1", "live2", "vod1", "vod2"])
+
+    def test_hub_filter_now_demotes_subfloor_views(self):
+        # Newest-upload junk (a promo with 11 views) queues below proven
+        # items but stays in the list; order within each group is kept.
+        lists = [[
+            self._make_video("junk1", length=200, views=11),
+            self._make_video("real1", length=200, views=5000),
+            self._make_video("junk2", length=200, views=99),
+            self._make_video("real2", length=200, views=100),
+        ]]
+        filtered = ts._hub_filter(lists, "us-rap", "now")
+        self.assertEqual([v["videoId"] for v in filtered], ["real1", "real2", "junk1", "junk2"])
+
+    def test_hub_filter_live_seed_authors_first(self):
+        # Among live streams, a seed channel's stream beats a stray search
+        # hit even with fewer concurrent viewers; VODs stay last.
+        seed_id = ts.HUBS["edm-live"]["channels"][0]
+        stray = self._make_video("stray-live", length=0, views=99999, live_now=True)
+        seed = self._make_video("seed-live", length=0, views=5, live_now=True)
+        seed["authorId"] = seed_id
+        vod = self._make_video("vod1", length=3600, views=10 ** 6)
+        filtered = ts._hub_filter([[stray, vod, seed]], "edm-live", "live")
+        self.assertEqual([v["videoId"] for v in filtered], ["seed-live", "stray-live", "vod1"])
+
+    def test_hub_snapshot_prunes_old_entries(self):
+        old = dict(self._make_video("ancient1", length=200, views=999999), _firstSeen=int(time.time()) - 500 * 86400)
+        with open(ts.HUB_SNAP, "w", encoding="utf-8") as fh:
+            json.dump({"us-rap": [old]}, fh)
+        ts._hub_snap_record("us-rap", [self._make_video("fresh1", length=200, views=10)])
+        ids = [v["videoId"] for v in ts._hub_snap_load()["us-rap"]]
+        self.assertEqual(ids, ["fresh1"])   # >400 days old: pruned despite its views
+
+    def test_hub_profile_set_get_clear_validate(self):
+        self.assertEqual(ts._hub_profile_get(), "")
+        self.assertTrue(ts._hub_profile_set("ru-rap:now"))
+        self.assertEqual(ts._hub_profile_get(), "ru-rap:now")
+        self.assertFalse(ts._hub_profile_set("nope:now"))
+        self.assertFalse(ts._hub_profile_set("us-rap:weird"))
+        self.assertFalse(ts._hub_profile_set("us-rap"))
+        self.assertEqual(ts._hub_profile_get(), "ru-rap:now")   # unchanged by bad sets
+        self.assertTrue(ts._hub_profile_set(""))
+        self.assertEqual(ts._hub_profile_get(), "")
 
 
 class MostReplayed(unittest.TestCase):

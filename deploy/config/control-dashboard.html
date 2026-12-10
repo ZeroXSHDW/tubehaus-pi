@@ -223,6 +223,10 @@
       <div class="label">Channel</div>
       <div class="value" id="npChannel" style="font-size: 0.95rem">—</div>
     </div>
+    <div class="status-item" style="min-width: 140px">
+      <div class="label">Hub</div>
+      <div class="value" id="npHub" style="font-size: 0.95rem">—</div>
+    </div>
     <div class="status-item">
       <div class="label">Progress</div>
       <div class="value" id="npProgress">—</div>
@@ -263,6 +267,35 @@
       <option value="UCtqJjb-miZrlCYrQq4iXfgQ">DJ ICEK</option>
     </select>
     <button class="small" onclick="switchChannel()" style="margin-left:8px">Go</button>
+  </div>
+</div>
+
+<!-- Genre Hubs (kiosk autoplay profile) -->
+<div class="card">
+  <h2>&#127911; Genre Hubs <span style="font-size:0.75rem;color:#94a3b8">(TV autoplay)</span></h2>
+  <div class="status-row" style="margin-bottom:10px">
+    <div class="status-item">
+      <div class="label">Current profile</div>
+      <div class="value" id="hubProfileNow" style="font-size: 0.95rem">—</div>
+    </div>
+  </div>
+  <div style="font-size:0.75rem;color:#94a3b8;margin-bottom:6px">Trending now</div>
+  <div class="btn-group btn-grid-4">
+    <button onclick="hubSet('us-rap:now')">&#127482;&#127462; US Rap</button>
+    <button onclick="hubSet('ru-rap:now')">&#127479;&#127482; Russian Rap</button>
+    <button onclick="hubSet('uk-rap:now')">&#127468;&#127463; UK Rap</button>
+    <button onclick="hubSet('edm-live:live')">&#127911; EDM Live</button>
+  </div>
+  <div style="font-size:0.75rem;color:#94a3b8;margin:10px 0 6px">Classics (all-time popular + archive)</div>
+  <div class="btn-group btn-grid-4">
+    <button onclick="hubSet('us-rap:evergreen')">&#127482;&#127462; US Classics</button>
+    <button onclick="hubSet('ru-rap:evergreen')">&#127479;&#127482; RU Classics</button>
+    <button onclick="hubSet('uk-rap:evergreen')">&#127468;&#127463; UK Classics</button>
+    <button onclick="hubSet('edm-live:evergreen')">&#127911; EDM Classics</button>
+  </div>
+  <div class="btn-group btn-grid-4" style="margin-top:10px">
+    <button onclick="hubSet('edm-live:now')">EDM Sets</button>
+    <button onclick="hubSet('')">Default EDM</button>
   </div>
 </div>
 
@@ -473,11 +506,13 @@
     if (!np || !np.id) {
       document.getElementById('npTitle').textContent = '—';
       document.getElementById('npChannel').textContent = '—';
+      document.getElementById('npHub').textContent = '—';
       document.getElementById('npProgress').textContent = '—';
       return;
     }
     document.getElementById('npTitle').textContent = np.title || '—';
     document.getElementById('npChannel').textContent = np.channel || '—';
+    document.getElementById('npHub').textContent = np.hub || '—';
     var cur = np.currentTime || 0;
     var dur = np.duration || 0;
     var pct = dur > 0 ? Math.round((cur / dur) * 100) : 0;
@@ -499,6 +534,29 @@
       .then(function (r) { return r.ok ? r.json() : {}; })
       .then(function (d) {
         updateNowPlayingUI(d.now_playing);
+      })
+      .catch(function () {});
+  }
+
+  // Kiosk hub profile, via this dashboard server's proxy to TubeHaus.
+  // The TV extension polls the same endpoint and switches within ~30s.
+  function fetchHubProfile() {
+    fetch('/hub-profile', { cache: 'no-store' })
+      .then(function (r) { return r.ok ? r.json() : {}; })
+      .then(function (d) {
+        document.getElementById('hubProfileNow').textContent = (d && d.profile) || 'Default EDM channels';
+      })
+      .catch(function () {});
+  }
+
+  function hubSet(profile) {
+    fetch('/hub-profile', {
+      method: 'POST', cache: 'no-store',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ profile: profile })
+    }).then(function (r) { return r.ok ? r.json() : {}; })
+      .then(function (d) {
+        document.getElementById('hubProfileNow').textContent = (d && d.profile) || 'Default EDM channels';
       })
       .catch(function () {});
   }
@@ -562,12 +620,14 @@
 
   fetchStatus();
   fetchNowPlaying();
+  fetchHubProfile();
   fetchVpnStatus();
   fetchChannels();
   refreshLogs();
   loadSettings();
   setInterval(fetchStatus, 3000);
   setInterval(fetchNowPlaying, 5000);
+  setInterval(fetchHubProfile, 15000);
   setInterval(fetchVpnStatus, 10000);
   setInterval(fetchChannels, 30000);
   setInterval(loadSettings, 30000);

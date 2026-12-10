@@ -1,4 +1,7 @@
 // TubeHaus kiosk autoplay content script.
+// Canonical copy: this file (tubehaus_ext/autoplay.js) — the installers deploy
+// it to ~/tubehaus_ext/. The repo-root autoplay.js and the deployed copy are
+// mirrors of this file; edit here, then copy it to both.
 // Plays a playlist of YouTube channels, one after another. For each channel it
 // walks the channel's full catalogue by view count and plays the most popular
 // videos first. It never uses the player's "Next" button and disables the
@@ -62,10 +65,19 @@
     'UC8y7Xa0E1Lo6PnVsu2KJbOA',   // Don Diablo (@DonDiablo) — future house
     'UC-EVnno6x6-aAG6g1ZVoN3A',   // Oliver Heldens (@OliverHeldens) — future house
     'UCmKm7HJdOfkWLyml-fzKlVg',   // Afrojack (@Afrojack) — house/big room
+    'UC5H_KXkPbEsGs0tFt8R35mA',   // Martin Garrix (@martingarrix) — mainstage festival live sets, 15M subs
+    'UCIjYyZxkFucP_W-tmXg_9Ow',   // Calvin Harris (@calvinharris) — EDM/pop festival sets, 19.7M subs
+    'UC5HEq5U--O5nn134mizyCcw',   // Swedish House Mafia (@swedishhousemafia) — live reunion sets
+    'UCVvv7hEv2StiEdNarVoWelQ',   // Excision (@excisionofficial) — dubstep live sets (Lost Lands)
+    'UCv0tIDoaBZCTXQvVO4zosng',   // ILLENIUM (@illenium) — melodic dubstep live sets
+    'UCnr1-8gbgQ7YFd8twlBDhhg',   // FISHER (@fisher) — tech house live sets
+    'UCPNokRZ9hacjIQ3IQL6HNUQ',   // Zedd (@zedd) — live sets / festival recaps, 6.3M subs
+    'UCCrHGOX6Uoj5PndNIoRkoFw',   // Carl Cox (@carlcox) — techno live sets
+    'UCa4HoeRdmCZ1JYy_jqLxFRw',   // Andy C (@andycofficial) — drum & bass live sets
   ];
   var START_CHANNEL = 0;
   var MAX_AGE = 1 * 60 * 60 * 1000;       // refresh full catalogue every 1 h
-  var CHANNEL_ROTATE_VIDEOS = 8;           // auto-switch channel after N videos
+  var CHANNEL_ROTATE_VIDEOS = 24;          // auto-switch channel after N videos (larger auto-playlists per popular channel)
   var CHANNEL_ROTATE_MINUTES = 0;          // auto-switch channel after T minutes (0 = disabled)
   var HISTORY_SIZE = 50;                   // recent videos to avoid repeating
   var AUTO_STANDBY_MINUTES = 0;            // auto TV standby after N min of no remote activity (0 = disabled)
@@ -76,6 +88,129 @@
   var MAX_PREFETCH_LINKS = 5;              // max prefetch links to keep
   var CEC_BRIDGE_URL = 'http://localhost:8765';
   var API_BASE_URL = '/api/v1';
+
+  // Hub profile (optional): the web client sets th_hub_profile="<key>:<mode>"
+  // when the user picks "set as kiosk hub". Absent/invalid, or
+  // edm-live:now/evergreen, leaves the default EDM channel behaviour below
+  // completely unchanged. The hub endpoint is used only for rap keys and
+  // edm-live:live. The profile is re-read on every queue fetch and on the
+  // 'th-hub-profile' document event the hub page dispatches, so switching
+  // hubs from the web UI takes effect on the kiosk without a restart (the
+  // video playing now finishes first).
+  function readHubProfile() {
+    var p = { key: '', mode: '', active: false };
+    try {
+      var parts = (localStorage.getItem('th_hub_profile') || '').trim().split(':');
+      if (parts.length === 2) {
+        var k = parts[0].trim(), m = parts[1].trim();
+        if (['us-rap', 'ru-rap', 'uk-rap', 'edm-live'].indexOf(k) >= 0 &&
+            ['now', 'evergreen', 'live'].indexOf(m) >= 0) {
+          p.key = k; p.mode = m;
+          p.active = (k !== 'edm-live' || m === 'live');
+        }
+      }
+    } catch (e) {}
+    return p;
+  }
+  var _hubProfile = readHubProfile();
+  var HUB_KEY = _hubProfile.key;
+  var HUB_MODE = _hubProfile.mode;
+  var HUB_ACTIVE = _hubProfile.active;
+  var hubFetchInProgress = false;
+  var suppressHubUntil = 0;   // a dashboard channel switch wins over the hub profile for a while
+  var lastPendingCheck = 0;
+
+  function refreshHubProfile() {
+    if (Date.now() < suppressHubUntil) {
+      if (!HUB_ACTIVE) return false;
+      HUB_KEY = ''; HUB_MODE = ''; HUB_ACTIVE = false;
+      queue = []; qi = -1; idSet = {};
+      log('Hub profile suppressed by dashboard channel switch');
+      return true;
+    }
+    var p = readHubProfile();
+    if (p.key === HUB_KEY && p.mode === HUB_MODE) return false;
+    HUB_KEY = p.key; HUB_MODE = p.mode; HUB_ACTIVE = p.active;
+    try {
+      localStorage.removeItem('th_hub_queue');
+      localStorage.removeItem('th_hub_qi');
+      localStorage.removeItem('th_hub_ts');
+    } catch (e) {}
+    queue = []; qi = -1; idSet = {};   // -1: the next advance lands on the new queue's first video
+    log('Hub profile changed to ' + (HUB_KEY ? HUB_KEY + ':' + HUB_MODE : '(default EDM channels)'));
+    return true;
+  }
+  document.addEventListener('th-hub-profile', function () {
+    if (refreshHubProfile()) fetchQueue(function () {});
+  });
+
+  // The server-side profile (set from the hub page or the Pi dashboard) is
+  // the multi-client source of truth; poll it so a switch made elsewhere
+  // reaches this kiosk without anyone touching the TV UI.
+  function pollHubProfile() {
+    if (Date.now() < suppressHubUntil) return;   // don't let a stale server profile undo a channel switch
+    fetch('/api/p/yt/hub/profile', { cache: 'no-store' })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (d) {
+        if (!d) return;
+        var prof = (d.profile || '').trim();
+        var cur = '';
+        try { cur = (localStorage.getItem('th_hub_profile') || '').trim(); } catch (e) {}
+        if (prof === cur) return;
+        try {
+          if (prof) localStorage.setItem('th_hub_profile', prof);
+          else localStorage.removeItem('th_hub_profile');
+        } catch (e) {}
+        if (refreshHubProfile()) fetchQueue(function () {});
+      })
+      .catch(function () {});
+  }
+
+  // Dashboard "play channel" (CEC pending_channel): switch channel now,
+  // superseding any hub profile until the user picks a hub again.
+  function applyPendingChannel(cid) {
+    var idx = CHANNEL_IDS.indexOf(cid);
+    if (idx < 0) return;
+    channelIdx = idx; qi = 0; videosOnChannel = 0; channelSince = Date.now();
+    queue = []; rebuildSet();
+    suppressHubUntil = Date.now() + 90000;
+    HUB_KEY = ''; HUB_MODE = ''; HUB_ACTIVE = false;
+    try {
+      localStorage.removeItem('th_hub_profile');
+      localStorage.removeItem('th_hub_queue');
+      localStorage.removeItem('th_hub_qi');
+      localStorage.removeItem('th_hub_ts');
+    } catch (e) {}
+    save();
+    log('Dashboard channel switch -> ' + cid);
+    fetch('/api/p/yt/hub/profile', {
+      method: 'POST', keepalive: true,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ profile: '' })
+    }).catch(function () {});
+    fetchQueue(function () { if (queue.length) goIndex(0); });
+  }
+
+  function checkPendingChannel() {
+    if (Date.now() - lastPendingCheck < 10000) return;
+    lastPendingCheck = Date.now();
+    fetch(CEC_BRIDGE_URL + '/settings', { cache: 'no-store' })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (s) {
+        var pc = s && s.pending_channel;
+        if (!pc) return;
+        // Consume it either way so a stale value can't fight channel rotation later.
+        fetch(CEC_BRIDGE_URL + '/settings', {
+          method: 'POST', keepalive: true,
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ pending_channel: '' })
+        }).catch(function () {});
+        if (pc === channelId()) return;
+        if (CHANNEL_IDS.indexOf(pc) >= 0) applyPendingChannel(pc);
+        else log('Ignoring unknown pending_channel: ' + pc);
+      })
+      .catch(function () {});
+  }
 
   // ============================================================
   // State
@@ -105,6 +240,7 @@
   var volumePollInterval = null;
   var cecSyncInterval = null;
   var nowPlayingSyncInterval = null;
+  var hubProfilePollInterval = null;
   var reloadTimer = null;
 
   // ============================================================
@@ -155,7 +291,36 @@
 
   function isWatchPage() { return location.pathname.indexOf('/watch') === 0; }
 
+  // Hub queue persistence: dedicated keys mirroring the channel pattern, so
+  // hub playback/resume never thrashes the per-channel th_queue:* state.
+  function saveHub() {
+    try {
+      localStorage.setItem('th_hub_queue', JSON.stringify(queue));
+      localStorage.setItem('th_hub_qi', String(qi));
+      localStorage.setItem('th_hub_ts', String(Date.now()));
+    } catch (e) {
+      log('Save hub failed:', e);
+    }
+  }
+
+  function loadHubStored() {
+    try {
+      var ts = parseInt(localStorage.getItem('th_hub_ts') || '0', 10);
+      var q = JSON.parse(localStorage.getItem('th_hub_queue') || '[]');
+      var i = parseInt(localStorage.getItem('th_hub_qi') || '0', 10);
+      if (q && q.length && isFinite(i)) {
+        queue = q; qi = ((i % q.length) + q.length) % q.length;
+        rebuildSet();
+        return Date.now() - ts < MAX_AGE;
+      }
+    } catch (e) {
+      log('Load hub stored failed:', e);
+    }
+    return false;
+  }
+
   function save() {
+    if (HUB_ACTIVE) { saveHub(); return; }
     try {
       localStorage.setItem(qKey(), JSON.stringify(queue));
       localStorage.setItem(qiKey(), String(qi));
@@ -172,6 +337,7 @@
   }
 
   function loadStored() {
+    if (HUB_ACTIVE) return loadHubStored();
     try {
       var ch = localStorage.getItem(qchKey());
       if (ch && ch !== channelId()) return false;
@@ -220,6 +386,7 @@
   }
 
   function shouldRotateChannel() {
+    if (HUB_ACTIVE) return false;
     if (CHANNEL_ROTATE_VIDEOS > 0 && videosOnChannel >= CHANNEL_ROTATE_VIDEOS) return true;
     if (CHANNEL_ROTATE_MINUTES > 0 && Date.now() - channelSince > CHANNEL_ROTATE_MINUTES * 60000) return true;
     return false;
@@ -228,7 +395,54 @@
   // ============================================================
   // Queue fetching with better error handling
   // ============================================================
+  function fetchHubQueue(cb) {
+    if (hubFetchInProgress) {
+      if (cb) setTimeout(function () { fetchHubQueue(cb); }, 3000);
+      return;
+    }
+    hubFetchInProgress = true;
+    function hubDone() { hubFetchInProgress = false; }
+    function hubFallback(err) {
+      hubDone();
+      if (queue.length) {
+        log('Hub queue unavailable, keeping current queue:', err);
+        cb && cb();
+        return;
+      }
+      log('Hub queue unavailable, falling back to channel walk:', err);
+      fetchChannelQueue(cb);
+    }
+    fetch('/api/p/yt/hub?key=' + encodeURIComponent(HUB_KEY) + '&mode=' + encodeURIComponent(HUB_MODE), { cache: 'no-cache' })
+      .then(function (r) {
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        return r.json();
+      })
+      .then(function (d) {
+        var items = (d && d.items) || [];
+        var mapped = [];
+        for (var i = 0; i < items.length; i++) {
+          var it = items[i];
+          if (it && it.videoId) mapped.push({ id: it.videoId, views: parseInt(it.viewCount, 10) || 0 });
+        }
+        if (!mapped.length) { hubFallback(new Error('empty hub queue')); return; }
+        queue = mapped; // server order (already ranked); do not re-sort
+        if (qi >= queue.length) qi = 0;
+        rebuildSet();
+        save();
+        hubDone();
+        log('Hub queue loaded: ' + queue.length + ' videos for ' + HUB_KEY + ':' + HUB_MODE);
+        cb && cb();
+      })
+      .catch(function (err) { hubFallback(err); });
+  }
+
   function fetchQueue(cb) {
+    refreshHubProfile();   // pick up hub switches made in the web UI since the last fetch
+    if (HUB_ACTIVE) { fetchHubQueue(cb); return; }
+    fetchChannelQueue(cb);
+  }
+
+  function fetchChannelQueue(cb) {
     if (fetchInProgress) return;
     fetchInProgress = true;
 
@@ -299,6 +513,11 @@
 
   function goIndex(i) {
     if (!queue.length) return;
+    if (HUB_ACTIVE && i >= queue.length) {
+      // Hub queue exhausted: refetch and start the fresh queue at the top.
+      fetchQueue(function () { if (queue.length) goIndex(0); });
+      return;
+    }
     qi = ((i % queue.length) + queue.length) % queue.length;
     save();
     prefetchNext();
@@ -313,6 +532,7 @@
   }
 
   function goNextChannel() {
+    if (HUB_ACTIVE) { goIndex(qi + 1); return; }
     advanceChannel();
     if (!queue.length) {
       if (loadStored()) { check(); return; }
@@ -403,6 +623,7 @@
       id: nowPlaying.id,
       title: nowPlaying.title,
       channel: nowPlaying.channel,
+      hub: HUB_KEY ? HUB_KEY + ':' + HUB_MODE : '',
       startedAt: nowPlaying.startedAt,
       currentTime: cur,
       duration: dur,
@@ -435,6 +656,7 @@
   // CEC bridge polling
   // ============================================================
   function pollVolume() {
+    checkPendingChannel();
     try {
       fetch(CEC_BRIDGE_URL + '/volume', { cache: 'no-store' })
         .then(function (r) { return r.json(); })
@@ -789,6 +1011,8 @@
     volumePollInterval = setInterval(pollVolume, 3000);
     cecSyncInterval = setInterval(syncVolumeToCEC, 5000);
     nowPlayingSyncInterval = setInterval(syncNowPlayingToCEC, 5000);
+    hubProfilePollInterval = setInterval(pollHubProfile, 30000);
+    setTimeout(pollHubProfile, 5000);   // and once shortly after boot
     
     addEventListener('keydown', handleKey);
     
@@ -814,6 +1038,7 @@
     if (volumePollInterval) clearInterval(volumePollInterval);
     if (cecSyncInterval) clearInterval(cecSyncInterval);
     if (nowPlayingSyncInterval) clearInterval(nowPlayingSyncInterval);
+    if (hubProfilePollInterval) clearInterval(hubProfilePollInterval);
     if (reloadTimer) clearTimeout(reloadTimer);
   });
 

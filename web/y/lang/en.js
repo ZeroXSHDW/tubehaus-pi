@@ -756,5 +756,21 @@ export default {
  "이 그룹에 채널이 없어요": "No channels in this group",
  "채널을 그룹으로 나누면 구독 화면에 그룹마다 탭이 생겨요": "Sort channels into groups and Subscriptions gets a tab for each",
  "“{0}” 그룹을 지울까요? 채널 구독은 그대로예요.": "Delete the group “{0}”? You stay subscribed to its channels.",
- "{0} 연결": "Link {0}"
+ "장르 허브": "Genre hubs",
+ "미국 랩": "US rap",
+ "러시아 랩": "Russian rap",
+ "영국 랩": "UK rap",
+ "EDM 라이브 세트": "EDM live set",
+ "역대 인기": "All-time",
+ "오디오로만 재생": "Audio only",
+ "TV 키오스크에 이 허브 설정": "Set this hub as the TV kiosk",
+ "주요 채널": "Featured channels",
+ "새로고침": "Refresh",
+ "이전에 인기 있던 곡 {0}개가 보관돼 있어요": "Includes {0} previously trending tracks from the archive",
+ "지금 뜨는 미국 랩 뮤직비디오와 역대 인기곡": "Trending US rap music videos and all-time favorites",
+ "지금 뜨는 러시아 랩 클립과 역대 인기곡": "Trending Russian rap videos and all-time favorites",
+ "지금 뜨는 영국 랩 뮤직비디오와 역대 인기곡": "Trending UK rap music videos and all-time favorites",
+ "지금 라이브 중인 세트와 인기 DJ 세트 모음": "Sets live now and popular DJ sets",
+  "라이브": "Live",
+"{0} 연결": "Link {0}"
 };

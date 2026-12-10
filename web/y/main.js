@@ -4,6 +4,7 @@ import { dialog } from "./core.js";
 import { player, routes, state, loadLib, navigate, render, renderGuideSubs, popup, mi, keysDialog, initCardHover, markRestore, saveScroll, known, videoMenu, pageCleanup } from "./core.js";
 import * as P from "./pages.js";
 import * as MU from "./music.js";
+import * as HU from "./hubs.js";
 import { watch, shorts, initMini, dockMini, stopPlayer } from "./watch.js";
 import { initTV } from "./tv.js";
 import { initDeArrow } from "./dearrow.js";
@@ -62,6 +63,8 @@ modeReady.then(() => {
 routes.push(
   [/^\/$/, P.home, { name: "home" }],
   [/^\/pair$/, P.pair, { name: "pair" }],
+  [/^\/cast$/, P.searchPhone, { name: "searchPhone" }],
+  [/^\/playlist-player$/, P.playlistPlayer, { name: "playlistPlayer" }],
   [/^\/watch$/, watch, { name: "watch" }],
   [/^\/shorts\/([\w-]{11})$/, (page, m, alive) => (settings.calm || settings.hideShorts ? navigate(`/watch?v=${m[1]}`, { replace: true }) : shorts(page, m, alive)), { name: "shorts" }],
   [/^\/shorts\/?$/, async (page) => {
@@ -97,6 +100,7 @@ routes.push(
   [/^\/feed\/saved$/, P.saved, { name: "saved" }],
   [/^\/feed\/channels$/, P.channelsMgr, { name: "channels" }],
   [/^\/feed\/trending$/, P.trending, { name: "trending" }],
+  [/^\/feed\/hubs\/?$/, HU.hubs, { name: "hubs" }],
   [/^\/feed\/music\/?$/, MU.musicHome, { name: "music" }],
   [/^\/feed\/music\/search$/, MU.musicSearch, { name: "music" }],
   [/^\/feed\/music\/album\/([\w-]{8,80})$/, MU.musicAlbum, { name: "music" }],

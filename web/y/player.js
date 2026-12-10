@@ -455,6 +455,24 @@ export class Player {
     if (this.live && this.sp) { const s = this.sp.seekRange(); return [s.start, s.end]; }
     return [0, this.video.duration || this.info?.lengthSeconds || 0];
   }
+  setVolume(level) {
+    const v = this.video;
+    const clamped = Math.max(0, Math.min(1, level));
+    v.volume = clamped;
+    v.muted = clamped === 0;
+    this.updateVolUI();
+    if (clamped > 0) {
+      this.autoMuted = false;
+      this.root.classList.remove("automuted");
+    }
+  }
+  updateVolUI() {
+    const v = this.video;
+    this.q(".b-mute").innerHTML = icon(v.muted || v.volume === 0 ? "mute" : v.volume < 0.5 ? "vollow" : "vol");
+    const sl = this.q(".ytp-volbar input");
+    sl.value = v.muted ? 0 : v.volume;
+    sl.style.setProperty("--p", (v.muted ? 0 : v.volume) * 100 + "%");
+  }
   stop() {
     this.video.pause();
     if (this.sp) this.sp.unload().catch(() => { });

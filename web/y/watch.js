@@ -329,7 +329,26 @@ export async function watch(page, m, alive) {
     if (e.key === "?" ) { keysDialog(); return; }
   };
   addEventListener("keydown", onKey);
-  pageCleanup.push(() => removeEventListener("keydown", onKey));
+
+  // Handle remote control commands from playlist player (TV/kiosk)
+  const onControlMessage = (e) => {
+    if (e.origin !== location.origin) return;
+    const data = e.data;
+    if (!data || !data.type) return;
+    if (data.type === "tubehaus:toggle") {
+      player.toggle();
+    } else if (data.type === "tubehaus:seek" && typeof data.t === "number") {
+      player.seek(data.t);
+    } else if (data.type === "tubehaus:volume" && typeof data.level === "number") {
+      player.setVolume(data.level);
+    }
+  };
+  addEventListener("message", onControlMessage);
+
+  pageCleanup.push(() => {
+    removeEventListener("keydown", onKey);
+    removeEventListener("message", onControlMessage);
+  });
 }
 
 // Invidious sometimes loses a video's channel picture and subscriber count (YouTube's newer page layout

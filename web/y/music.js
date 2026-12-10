@@ -7,6 +7,7 @@ import { sound } from "./sound.js";
 import { loadShaka } from "./player.js";
 import { $t, LANG, REGION } from "./i18n.js";
 import { topicShelves } from "./pages.js";
+import { HUB_KEYS, HUB_LABEL_KO } from "./hub-filters.js";
 
 // ---------------------------------------------------------------- server
 const M = "/api/p/yt/music/";
@@ -863,6 +864,7 @@ export async function musicHome(page, m, alive) {
   page.innerHTML = `<div class="mpage">
     <div class="m-hello"><div><small>${$t("음악")}</small><h1>${hello}</h1></div>${searchBox()}</div>
     ${searches.length ? `<div class="m-chips">${searches.slice(0, 10).map((q) => `<a class="chip" href="/feed/music/search?q=${encodeURIComponent(q.id)}" data-nav>${icon("history", "sm")}${esc(q.id)}</a>`).join("")}</div>` : ""}
+    <div class="m-hubs">${HUB_KEYS.map((k) => `<a href="/feed/hubs?key=${k}&mode=now" data-nav class="chip">${$t(HUB_LABEL_KO[k])}</a>`).join("")}</div>
     <div class="m-quickbox"></div>
     <div class="m-rest"></div>
     <div class="m-yt"><div class="m-ytbox"></div></div></div>`;
