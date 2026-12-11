@@ -113,7 +113,7 @@
           p.active = (k !== 'edm-live' || m === 'live');
         }
       }
-    } catch (e) {}
+    } catch (e) { logErr('readHubProfile', e); }
     return p;
   }
   var _hubProfile = readHubProfile();
@@ -254,6 +254,9 @@
     var args = Array.prototype.slice.call(arguments);
     args.unshift('[TubeHaus-Autoplay]');
     console.log.apply(console, args);
+  }
+  function logErr(op, e) {
+    console.error('[TubeHaus-Autoplay] ' + op + ' error:', e);
   }
 
   function channelId() { return CHANNEL_IDS[channelIdx] || CHANNEL_IDS[0]; }
@@ -405,7 +408,17 @@
       return;
     }
     hubFetchInProgress = true;
-    function hubDone() { hubFetchInProgress = false; }
+    var hubRetryCount = 0;
+    var hubMaxRetries = 3;
+    var hubBaseDelay = 1000;
+    var hubMaxDelay = 15000;
+
+    function hubBackoffMs(attempt) {
+      var jitter = Math.floor(Math.random() * 500);
+      return Math.min(hubBaseDelay * Math.pow(2, attempt - 1) + jitter, hubMaxDelay);
+    }
+
+    function hubDone() { hubFetchInProgress = false; hubRetryCount = 0; }
     function hubFallback(err) {
       hubDone();
       if (queue.length) {
@@ -416,28 +429,49 @@
       log('Hub queue unavailable, falling back to channel walk:', err);
       fetchChannelQueue(cb);
     }
-    fetch('/api/p/yt/hub?key=' + encodeURIComponent(HUB_KEY) + '&mode=' + encodeURIComponent(HUB_MODE), { cache: 'no-cache' })
-      .then(function (r) {
-        if (!r.ok) throw new Error('HTTP ' + r.status);
-        return r.json();
-      })
-      .then(function (d) {
-        var items = (d && d.items) || [];
-        var mapped = [];
-        for (var i = 0; i < items.length; i++) {
-          var it = items[i];
-          if (it && it.videoId) mapped.push({ id: it.videoId, views: parseInt(it.viewCount, 10) || 0 });
-        }
-        if (!mapped.length) { hubFallback(new Error('empty hub queue')); return; }
-        queue = mapped; // server order (already ranked); do not re-sort
-        if (qi >= queue.length) qi = 0;
-        rebuildSet();
-        save();
-        hubDone();
-        log('Hub queue loaded: ' + queue.length + ' videos for ' + HUB_KEY + ':' + HUB_MODE);
-        cb && cb();
-      })
-      .catch(function (err) { hubFallback(err); });
+    function attemptHub() {
+      fetch('/api/p/yt/hub?key=' + encodeURIComponent(HUB_KEY) + '&mode=' + encodeURIComponent(HUB_MODE), { cache: 'no-cache' })
+        .then(function (r) {
+          if (!r.ok) {
+            if (r.status >= 500 && hubRetryCount < hubMaxRetries) {
+              hubRetryCount++;
+              var delay = hubBackoffMs(hubRetryCount);
+              log('Hub HTTP ' + r.status + ', retrying in ' + delay + 'ms (attempt ' + hubRetryCount + '/' + hubMaxRetries + ')');
+              setTimeout(attemptHub, delay);
+              return;
+            }
+            throw new Error('HTTP ' + r.status);
+          }
+          return r.json();
+        })
+        .then(function (d) {
+          var items = (d && d.items) || [];
+          var mapped = [];
+          for (var i = 0; i < items.length; i++) {
+            var it = items[i];
+            if (it && it.videoId) mapped.push({ id: it.videoId, views: parseInt(it.viewCount, 10) || 0 });
+          }
+          if (!mapped.length) { hubFallback(new Error('empty hub queue')); return; }
+          queue = mapped; // server order (already ranked); do not re-sort
+          if (qi >= queue.length) qi = 0;
+          rebuildSet();
+          save();
+          hubDone();
+          log('Hub queue loaded: ' + queue.length + ' videos for ' + HUB_KEY + ':' + HUB_MODE);
+          cb && cb();
+        })
+        .catch(function (err) {
+          if (hubRetryCount < hubMaxRetries) {
+            hubRetryCount++;
+            var delay = hubBackoffMs(hubRetryCount);
+            log('Hub fetch error, retrying in ' + delay + 'ms (attempt ' + hubRetryCount + '/' + hubMaxRetries + '):', err);
+            setTimeout(attemptHub, delay);
+            return;
+          }
+          hubFallback(err);
+        });
+    }
+    attemptHub();
   }
 
   function fetchQueue(cb) {
@@ -453,18 +487,29 @@
     function views(v) { try { return parseInt(v.viewCount || 0, 10) || 0; } catch (e) { return 0; } }
     var all = [], pages = 0, MAX_PAGES = 60;
     var retryCount = 0;
-    var maxRetries = 3;
+    var maxRetries = 5;
+    var baseDelay = 1000;
+    var maxDelay = 30000;
 
-    function page(url, retry) {
+    function backoffMs(attempt) {
+      var jitter = Math.floor(Math.random() * 500);
+      return Math.min(baseDelay * Math.pow(2, attempt - 1) + jitter, maxDelay);
+    }
+
+    function page(url, attempt) {
+      if (attempt > maxRetries) {
+        log('Fetch page exhausted retries for ' + url);
+        finish();
+        return;
+      }
       fetch(url, { cache: 'no-cache' })
         .then(function (r) {
-          if (r.status === 429 && !retry) {
+          if (r.status === 429 || r.status >= 500) {
             retryCount++;
-            if (retryCount <= maxRetries) {
-              log('Rate limited, retrying in 3s (attempt ' + retryCount + '/' + maxRetries + ')');
-              setTimeout(function () { page(url, true); }, 3000);
-              return;
-            }
+            var delay = backoffMs(retryCount);
+            log('HTTP ' + r.status + ', retrying in ' + delay + 'ms (attempt ' + retryCount + '/' + maxRetries + ')');
+            setTimeout(function () { page(url, retryCount); }, delay);
+            return;
           }
           if (!r.ok) throw new Error('HTTP ' + r.status);
           return r.json();
@@ -476,6 +521,7 @@
           all = all.concat(vids);
           pages++;
           var cont = d && d.continuation;
+          retryCount = 0;
           if (cont && pages < MAX_PAGES) {
             setTimeout(function () { page(apiUrl() + '/videos?continuation=' + encodeURIComponent(cont)); }, 400);
           } else {
@@ -483,8 +529,15 @@
           }
         })
         .catch(function (err) {
-          log('Fetch page error:', err);
-          finish();
+          retryCount++;
+          if (retryCount > maxRetries) {
+            log('Fetch page exhausted retries:', err);
+            finish();
+            return;
+          }
+          var delay = backoffMs(retryCount);
+          log('Fetch page error, retrying in ' + delay + 'ms (attempt ' + retryCount + '/' + maxRetries + '):', err);
+          setTimeout(function () { page(url, retryCount); }, delay);
         });
     }
 
@@ -665,22 +718,41 @@
     var idle = Date.now() - lastRemoteActivity;
     if (idle >= AUTO_STANDBY_MINUTES * 60000) {
       try {
-        fetch(CEC_BRIDGE_URL + '/power/off', { method: 'POST', cache: 'no-store' }).catch(function () {});
-      } catch (e) {}
+        fetch(CEC_BRIDGE_URL + '/power/off', { method: 'POST', cache: 'no-store' }).catch(function (e) { logErr('checkAutoStandby fetch', e); });
+      } catch (e) { logErr('checkAutoStandby', e); }
     }
   }
 
   // ============================================================
   // CEC bridge polling
   // ============================================================
+  var cecFailureCount = 0;
+  var cecCircuitOpen = false;
+  var cecCircuitUntil = 0;
+  var cecLastGoodVol = null;
+  var cecLastGoodMute = null;
+  var cecMaxFailures = 5;
+  var cecBaseBackoff = 3000;
+  var cecMaxBackoff = 60000;
+
   function pollVolume() {
     checkPendingChannel();
+    if (cecCircuitOpen && Date.now() < cecCircuitUntil) return;
+    if (cecCircuitOpen && Date.now() >= cecCircuitUntil) {
+      cecCircuitOpen = false;
+      cecFailureCount = 0;
+      log('CEC circuit half-open, retrying volume poll');
+    }
     try {
       fetch(CEC_BRIDGE_URL + '/volume', { cache: 'no-store' })
         .then(function (r) { return r.json(); })
         .then(function (d) {
-          var nv = (typeof d.vol === 'number') ? Math.max(0, Math.min(1, d.vol / 100)) : kioskVol;
-          var nm = !!d.mute;
+          cecFailureCount = 0;
+          cecCircuitOpen = false;
+          cecLastGoodVol = (typeof d.vol === 'number') ? Math.max(0, Math.min(1, d.vol / 100)) : kioskVol;
+          cecLastGoodMute = !!d.mute;
+          var nv = cecLastGoodVol;
+          var nm = cecLastGoodMute;
           if (nv !== kioskVol || nm !== kioskMute) {
             kioskVol = nv;
             kioskMute = nm;
@@ -704,8 +776,26 @@
           }
           checkAutoStandby();
         })
-        .catch(function (err) { log('Poll volume error:', err); });
-    } catch (e) { log('Poll volume exception:', e); }
+        .catch(function (err) {
+          cecFailureCount++;
+          log('Poll volume error (' + cecFailureCount + ' consecutive):', err);
+          if (cecFailureCount >= cecMaxFailures) {
+            cecCircuitOpen = true;
+            var delay = Math.min(cecBaseBackoff * Math.pow(2, cecFailureCount - cecMaxFailures), cecMaxBackoff);
+            cecCircuitUntil = Date.now() + delay;
+            log('CEC circuit open, pausing volume poll for ' + delay + 'ms');
+          }
+        });
+    } catch (e) {
+      cecFailureCount++;
+      log('Poll volume exception (' + cecFailureCount + ' consecutive):', e);
+      if (cecFailureCount >= cecMaxFailures) {
+        cecCircuitOpen = true;
+        var delay = Math.min(cecBaseBackoff * Math.pow(2, cecFailureCount - cecMaxFailures), cecMaxBackoff);
+        cecCircuitUntil = Date.now() + delay;
+        log('CEC circuit open, pausing volume poll for ' + delay + 'ms');
+      }
+    }
   }
 
   function dispatchKey(key) {
@@ -714,7 +804,7 @@
       document.dispatchEvent(ev);
       var ev2 = new KeyboardEvent("keyup", { key: key, code: key, bubbles: true, cancelable: true, view: window });
       document.dispatchEvent(ev2);
-    } catch (e) {}
+    } catch (e) { logErr('dispatchKey', e); }
   }
 
   function syncVolumeToSettings(vol, muted) {
@@ -723,7 +813,7 @@
       s.volume = vol;
       s.muted = muted;
       localStorage.setItem('yt.settings', JSON.stringify(s));
-    } catch (e) {}
+    } catch (e) { logErr('syncVolumeToSettings', e); }
   }
 
   function syncVolumeToCEC() {
@@ -736,9 +826,9 @@
           method: 'POST', cache: 'no-store',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ vol: Math.round(nv * 100), mute: nm })
-        }).catch(function () {});
+        }).catch(function (e) { logErr('syncVolumeToCEC fetch', e); });
       }
-    } catch (e) {}
+    } catch (e) { logErr('syncVolumeToCEC', e); }
   }
 
   function syncNowPlayingToCEC() {
@@ -777,7 +867,7 @@
       s.nativeIphone = false;
       s.dataSaver = false;
       localStorage.setItem('yt.settings', JSON.stringify(s));
-    } catch (e) {}
+    } catch (e) { logErr('resetDefaults', e); }
   }
 
   function injectFullscreenStyle() {
@@ -823,7 +913,7 @@
     if (!v) return;
     if (v.paused) {
       var p = v.play();
-      if (p && p.catch) p.catch(function () {});
+      if (p && p.catch) p.catch(function (e) { logErr('video play', e); });
     } else {
       v.pause();
     }
@@ -835,7 +925,7 @@
     if (!v) return;
     if (v.paused || v.ended) {
       var p = v.play();
-      if (p && p.catch) p.catch(function () {});
+      if (p && p.catch) p.catch(function (e) { logErr('video play', e); });
     }
   }
 

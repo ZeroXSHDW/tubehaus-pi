@@ -45,4 +45,25 @@ assert.ok(root.includes("CHANNEL_ROTATE_MINUTES * 60000"), "missing time-based r
 assert.ok(root.includes("MAX_PREFETCH_AHEAD"), "missing prefetch-ahead constant");
 assert.ok(root.includes("MAX_PREFETCH_AHEAD = 2"), "prefetch-ahead should be 2");
 
+// error logging helper present (no silent swallowing)
+assert.ok(root.includes("function logErr"), "missing logErr error logging helper");
+assert.ok(root.includes("logErr("), "logErr helper not used");
+
+// exponential backoff for channel queue fetch
+assert.ok(root.includes("var maxRetries = 5"), "channel queue maxRetries should be 5");
+assert.ok(root.includes("function backoffMs"), "missing backoffMs function");
+assert.ok(root.includes("baseDelay * Math.pow(2"), "missing exponential backoff formula");
+assert.ok(root.includes("Math.random()"), "missing jitter in backoff");
+
+// hub queue retry logic
+assert.ok(root.includes("var hubMaxRetries = 3"), "hub queue maxRetries should be 3");
+assert.ok(root.includes("function hubBackoffMs"), "missing hubBackoffMs function");
+
+// CEC circuit breaker for pollVolume
+assert.ok(root.includes("var cecMaxFailures = 5"), "CEC maxFailures should be 5");
+assert.ok(root.includes("var cecCircuitOpen"), "missing CEC circuit breaker state");
+assert.ok(root.includes("var cecFailureCount"), "missing CEC failure counter");
+assert.ok(root.includes("var cecLastGoodVol"), "missing CEC last good volume cache");
+assert.ok(root.includes("cecCircuitUntil"), "missing CEC circuit reopen time");
+
 console.log("autoplay rotation: ok");
