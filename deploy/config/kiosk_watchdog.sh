@@ -76,6 +76,7 @@ last_disk_check=0
 last_network_check=0
 last_memory_check=0
 cec_failures=0
+last_cec_ok_logged=""
 network_failures=0
 cec_bridge_restarted_at=$(date +%s)
 CEC_VOLUME_GRACE_SECONDS=15
@@ -87,14 +88,17 @@ audio_mismatch_since=0
 # Logging
 # ============================================================
 rotate_log() {
-    if [ -f "$LOG_FILE" ]; then
-        local size_mb
-        size_mb=$(stat -c%s "$LOG_FILE" 2>/dev/null | awk '{print int($1/1024/1024)}')
-        if [ "$size_mb" -gt "$LOG_MAX_MB" ]; then
-            mv "$LOG_FILE" "$LOG_FILE.$(date +%Y%m%d-%H%M%S)"
-            touch "$LOG_FILE"
+    local target size_mb stamp
+    stamp=$(date +%Y%m%d-%H%M%S)
+    for target in "$LOG_FILE" "$LOG_FILE.jsonl"; do
+        if [ -f "$target" ]; then
+            size_mb=$(stat -c%s "$target" 2>/dev/null | awk '{print int($1/1024/1024)}' || true)
+            if [ "${size_mb:-0}" -gt "$LOG_MAX_MB" ]; then
+                mv "$target" "$target.$stamp"
+                touch "$target"
+            fi
         fi
-    fi
+    done
 }
 
 log() {
@@ -619,6 +623,7 @@ while true; do
     if [ $((now - last_cec_check)) -ge "$CEC_CHECK_INTERVAL" ]; then
         if ! check_cec_bridge; then
             cec_failures=$((cec_failures + 1))
+            last_cec_ok_logged=""
             log "CEC bridge check failed ($cec_failures/$CEC_MAX_FAILURES)"
             if [ "$cec_failures" -ge "$CEC_MAX_FAILURES" ]; then
                 restart_cec_bridge
@@ -639,8 +644,11 @@ while true; do
             else
                 vol=$(get_cec_volume | awk '{print $1}')
                 mute=$(get_cec_volume | awk '{print $2}')
-                log "CEC OK: vol=$vol mute=$mute"
-                log_json "cec_ok" "\"vol\":$vol,\"mute\":\"$mute\""
+                if [ "v$vol/$mute" != "${last_cec_ok_logged:-}" ]; then
+                    last_cec_ok_logged="v$vol/$mute"
+                    log "CEC OK: vol=$vol mute=$mute"
+                    log_json "cec_ok" "\"vol\":$vol,\"mute\":\"$mute\""
+                fi
             fi
         fi
         last_cec_check=$now

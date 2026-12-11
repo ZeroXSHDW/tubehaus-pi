@@ -79,7 +79,10 @@ def load_preferences_env():
                     k = k.strip()
                     v = v.strip().strip("'").strip('"')
                     if k == "CEC_AUTO_STANDBY_MIN" and "CEC_AUTO_STANDBY_MIN" not in os.environ:
-                        AUTO_STANDBY_MIN = int(v)
+                        try:
+                            AUTO_STANDBY_MIN = int(v)
+                        except ValueError as e:
+                            log("preferences.env: CEC_AUTO_STANDBY_MIN=%r invalid, ignoring: %s" % (v, e))
                     elif k == "CEC_NAME" and "CEC_NAME" not in os.environ:
                         CEC_NAME = v
                     elif k == "CHANNEL_IDS":
@@ -87,12 +90,12 @@ def load_preferences_env():
                     elif k == "MAX_HEIGHT":
                         try:
                             settings["max_height"] = int(v)
-                        except ValueError:
-                            pass
+                        except ValueError as e:
+                            log("preferences.env: MAX_HEIGHT=%r invalid, ignoring: %s" % (v, e))
     except FileNotFoundError:
         pass
-    except Exception:
-        pass
+    except Exception as e:
+        log("preferences.env load failed: %s" % e)
 
 
 settings = {          # user-configurable kiosk settings
@@ -424,8 +427,8 @@ def handle_power_off():
             p.communicate("standby 0\n", timeout=3)
         except Exception:
             p.kill()
-    except Exception:
-        pass
+    except Exception as e:
+        log("handle_power_off failed: %s" % e)
 
 
 def warp_status():
@@ -463,8 +466,8 @@ def switch_input_to_pi():
             p.communicate("image view on\n", timeout=3)
         except Exception:
             p.kill()
-    except Exception:
-        pass
+    except Exception as e:
+        log("switch_input_to_pi failed: %s" % e)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -1051,8 +1054,8 @@ class Handler(BaseHTTPRequestHandler):
                                     user_keymap[op] = v
                                 elif v is None or v == "":
                                     user_keymap.pop(op, None)
-                            except (ValueError, TypeError):
-                                pass
+                            except (ValueError, TypeError) as e:
+                                log("cec/keymap/set: ignoring entry %r=%r: %s" % (k, v, e))
                         save()
                 body_out = json.dumps({"ok": True, "keymap": {hex(k): v for k, v in user_keymap.items()}}).encode()
                 self.send_response(200)

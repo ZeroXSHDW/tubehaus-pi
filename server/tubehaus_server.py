@@ -3584,6 +3584,7 @@ ENG_POOL = ThreadPoolExecutor(16, thread_name_prefix="eng")
 HLS_WARM_POOL = ThreadPoolExecutor(4, thread_name_prefix="hls-warm")
 # Circuit breaker for YouTube/Google outbound calls: key -> {"fails": int, "open_until": float}
 _CB = {}
+_CB_LK = threading.Lock()
 _CB_MAX_FAILS = 5
 _CB_BASE = 10.0
 _CB_MAX = 300.0
@@ -3600,23 +3601,27 @@ def _cb_key(endpoint):
 def _cb_check(key):
     """Return (ok, delay). If the circuit is open, ok=False and delay is seconds until retry."""
     now = time.time()
-    st = _CB.get(key)
-    if st and st.get("open_until", 0) > now:
-        return False, st["open_until"] - now
+    with _CB_LK:
+        st = _CB.get(key)
+        if st and st.get("open_until", 0) > now:
+            return False, st["open_until"] - now
     return True, 0
 
 
 def _cb_record(key, success):
-    if success:
-        if key in _CB:
-            del _CB[key]
-        return
-    st = _CB.setdefault(key, {"fails": 0, "open_until": 0})
-    st["fails"] += 1
-    if st["fails"] >= _CB_MAX_FAILS:
-        delay = min(_CB_BASE * (2 ** (st["fails"] - _CB_MAX_FAILS)), _CB_MAX)
-        st["open_until"] = time.time() + delay
-        log("engine", "circuit OPEN for %s (%d fails, %.0fs)" % (key, st["fails"], delay), every=0)
+    opened = None
+    with _CB_LK:
+        if success:
+            _CB.pop(key, None)
+            return
+        st = _CB.setdefault(key, {"fails": 0, "open_until": 0})
+        st["fails"] += 1
+        if st["fails"] >= _CB_MAX_FAILS:
+            delay = min(_CB_BASE * (2 ** (st["fails"] - _CB_MAX_FAILS)), _CB_MAX)
+            st["open_until"] = time.time() + delay
+            opened = (st["fails"], delay)
+    if opened:
+        log("engine", "circuit OPEN for %s (%d fails, %.0fs)" % (key, opened[0], opened[1]), every=0)
 
 
 ENG_VISITOR = f"{STATE}/visitor.json"
@@ -8180,8 +8185,10 @@ def admin_stats():
 
 def health():
     now = time.time()
+    with _CB_LK:
+        cb_items = [(k, dict(st)) for k, st in _CB.items()]
     cbs = {}
-    for k, st in _CB.items():
+    for k, st in cb_items:
         cbs[k] = {"fails": st.get("fails", 0), "open": bool(st.get("open_until", 0) > now),
                   "retry_in": max(0, st.get("open_until", 0) - now)}
     return {"ok": True, "warp_proxy": bool(YT_PROXY), "warp_rotate": WARP_ROTATE,
