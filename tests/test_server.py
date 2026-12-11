@@ -2796,5 +2796,119 @@ class PartyRooms(unittest.TestCase):
         self.assertNotIn(code, ts.parties)
 
 
+class AppPairing(unittest.TestCase):
+    def setUp(self):
+        with ts.app_lock:
+            ts.app_pairs.clear()
+        with ts.pairing_codes_lock:
+            ts.pairing_codes.clear()
+
+    def tearDown(self):
+        with ts.app_lock:
+            ts.app_pairs.clear()
+        with ts.pairing_codes_lock:
+            ts.pairing_codes.clear()
+
+    def test_poll_waits_then_issues_one_token(self):
+        code = ts.app_pair_start("My <App>")
+        self.assertEqual(len(code), 8)
+        self.assertEqual(ts.app_pair_poll(code), (200, {"waiting": True}))
+        self.assertTrue(ts.app_pair_allow(code, "someuser"))
+        status, d = ts.app_pair_poll(code)
+        self.assertEqual(status, 200)
+        self.assertEqual(d["user"], "someuser")
+        self.assertTrue(d["token"])
+        self.assertEqual(ts.app_pair_poll(code)[0], 404)      # consumed
+
+    def test_expired_code_is_dead_everywhere(self):
+        code = ts.app_pair_start("app")
+        with ts.app_lock:
+            ts.app_pairs[code]["exp"] -= 601
+        self.assertEqual(ts.app_pair_poll(code)[0], 404)
+        self.assertFalse(ts.app_pair_allow(code, "someuser"))
+        self.assertIn("expired", ts.app_pair_page(code, "someuser"))
+
+    def test_page_escapes_name_and_user(self):
+        code = ts.app_pair_start("ok")
+        page = ts.app_pair_page(code, "a<b")
+        self.assertIn("a&lt;b", page)
+        self.assertNotIn("a<b", page)
+
+    def test_device_pairing_codes_expire_and_are_swept(self):
+        code = ts._pairing_code_create("dev1", "Phone")
+        entry = ts._pairing_code_consume(code)
+        self.assertEqual(entry["deviceId"], "dev1")
+        self.assertIsNone(ts._pairing_code_consume(code))     # one-time
+        stale = ts._pairing_code_create("dev2", "Old")
+        with ts.pairing_codes_lock:
+            ts.pairing_codes[stale]["expiresAt"] -= 301
+        self.assertIsNone(ts._pairing_code_consume(stale))
+        # creating a fresh code sweeps expired ones instead of growing forever
+        with ts.pairing_codes_lock:
+            ts.pairing_codes["STALE123"] = {"deviceId": "x", "name": "y", "type": "phone",
+                                            "expiresAt": ts.time.time() - 1}
+        ts._pairing_code_create("dev3", "New")
+        with ts.pairing_codes_lock:
+            self.assertNotIn("STALE123", ts.pairing_codes)
+
+
+class MusicState(unittest.TestCase):
+    def test_put_first_dedupe_and_drop(self):
+        d = {}
+        v = "dQw4w9WgXcQ"
+        self.assertTrue(ts.music_state_post(d, {"k": "recent", "item": {"id": v, "title": "Song"}}))
+        self.assertTrue(ts.music_state_post(d, {"k": "recent", "item": {"id": "abc123XYZ_-", "title": "Two"}}))
+        self.assertEqual([x["id"] for x in d["music"]["recent"]], ["abc123XYZ_-", v])
+        ts.music_state_post(d, {"k": "recent", "item": {"id": v, "title": "Song again"}})
+        self.assertEqual([x["id"] for x in d["music"]["recent"]], [v, "abc123XYZ_-"])
+        ts.music_state_post(d, {"k": "recent", "drop": v})
+        self.assertEqual([x["id"] for x in d["music"]["recent"]], ["abc123XYZ_-"])
+
+    def test_bad_list_and_bad_item_rejected(self):
+        d = {}
+        self.assertFalse(ts.music_state_post(d, {"k": "nope", "item": {"id": "dQw4w9WgXcQ"}}))
+        self.assertFalse(ts.music_state_post(d, {"k": "recent", "item": {"id": "too-short"}}))
+        self.assertFalse(ts.music_state_post(d, {"k": "recent", "item": "not-a-dict"}))
+
+    def test_merge_keeps_server_items_first_and_survives_junk(self):
+        d = {"music": {"likes": [{"id": "dQw4w9WgXcQ"}, {"title": "no id"}, "junk"]}}
+        ok = ts.music_state_post(d, {"lists": {"likes": [{"id": "dQw4w9WgXcQ"}, {"id": "abc123XYZ_-"}]}})
+        self.assertTrue(ok)
+        self.assertEqual(d["music"]["likes"][0]["id"], "dQw4w9WgXcQ")
+        self.assertEqual(d["music"]["likes"][-1]["id"], "abc123XYZ_-")
+
+
+class FeedFor(unittest.TestCase):
+    def setUp(self):
+        self.chan = "UC" + "a" * 22
+        with ts.load_lk:
+            ts.yt_feed["items"][self.chan] = [{"id": "x", "published": 5}, {"id": "y", "published": 9}]
+            ts.yt_feed_at[self.chan] = ts.time.time()
+
+    def tearDown(self):
+        with ts.load_lk:
+            ts.yt_feed["items"].pop(self.chan, None)
+            ts.yt_feed_at.pop(self.chan, None)
+
+    def test_filters_dedupes_and_sorts_newest_first(self):
+        out = ts.feed_for([self.chan, self.chan, "not-a-channel", "UCshort"])
+        self.assertEqual([e["id"] for e in out["items"]], ["y", "x"])
+        self.assertFalse(out["updating"])
+
+    def test_stale_channel_is_fetched_once(self):
+        chan2 = "UC" + "b" * 22
+        orig = ts.yt_feed_one
+        ts.yt_feed_one = lambda cid: ts.yt_feed["items"].__setitem__(cid, [{"id": "z", "published": 1}])
+        try:
+            out = ts.feed_for([chan2])
+        finally:
+            ts.yt_feed_one = orig
+            with ts.load_lk:
+                ts.yt_feed["items"].pop(chan2, None)
+                ts.yt_feed_at.pop(chan2, None)
+        self.assertEqual([e["id"] for e in out["items"]], ["z"])
+        self.assertFalse(out["updating"])
+
+
 if __name__ == "__main__":
     unittest.main()

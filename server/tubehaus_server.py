@@ -1907,10 +1907,11 @@ def music_state_post(d, b):
     """{k, item} puts an item first in list k; {k, drop: id} takes it out; {lists: {k: [...]}} merges whole
     lists (a device's first sync): what the server has stays first, the device's are added after"""
     m = d.setdefault("music", {})
+    mid = lambda x: x.get("id") if isinstance(x, dict) else None
     if isinstance(b.get("lists"), dict):
         for k, cap in MUSIC_LISTS.items():
             have = m.get(k, [])
-            ids = {x["id"] for x in have}
+            ids = {mid(x) for x in have}
             add = [y for y in (_music_item(k, x) for x in (b["lists"].get(k) or [])[:cap]) if y and y["id"] not in ids]
             m[k] = (have + add)[:cap]
         return True
@@ -1919,12 +1920,12 @@ def music_state_post(d, b):
         return False
     l = m.get(k, [])
     if b.get("drop") is not None:
-        m[k] = [x for x in l if x["id"] != str(b["drop"])]
+        m[k] = [x for x in l if mid(x) != str(b["drop"])]
         return True
     it = _music_item(k, b.get("item"))
     if not it:
         return False
-    m[k] = ([it] + [x for x in l if x["id"] != it["id"]])[:MUSIC_LISTS[k]]
+    m[k] = ([it] + [x for x in l if mid(x) != it["id"]])[:MUSIC_LISTS[k]]
     return True
 
 
@@ -2620,6 +2621,10 @@ def _pairing_code_create(device_id, name, type_="phone"):
     code = secrets.token_urlsafe(6)[:8].upper()
     expires = time.time() + PAIRING_CODE_TTL
     with pairing_codes_lock:
+        for k in [k for k, v in pairing_codes.items() if v["expiresAt"] < expires - PAIRING_CODE_TTL]:
+            del pairing_codes[k]
+        if len(pairing_codes) > 2000:
+            pairing_codes.clear()
         pairing_codes[code] = {
             "deviceId": device_id,
             "name": name,
