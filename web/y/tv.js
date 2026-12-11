@@ -3,7 +3,7 @@
 // On the watch page the player fills the screen: left/right = 10 s, OK = play/pause, down = into the control bar.
 import { $t } from "./i18n.js";
 import { $, $$, settings, toast, icon } from "./util.js";
-import { player, state, prefetch, closePopup } from "./core.js";
+import { player, state, prefetch, closePopup, navigate } from "./core.js";
 
 const UA = navigator.userAgent;
 export function isTV() {
@@ -229,7 +229,7 @@ export function initTV() {
         return;
       }
       if (k === "ArrowUp") { e.preventDefault(); e.stopImmediatePropagation(); player.root.focus({ preventScroll: true }); player.autoHide(); return; }
-      if (k === "ArrowDown") { e.preventDefault(); e.stopImmediatePropagation(); player.showCtl(true); return; }
+      if (k === "ArrowDown") { e.preventDefault(); e.stopImmediatePropagation(); leaveBarDown(); return; }
       if (k === "Enter" || k === " ") { setTimeout(() => player.showCtl(true), 0); return; }   // the button's own action (click) as usual
     }
     // with the player focused, control the player

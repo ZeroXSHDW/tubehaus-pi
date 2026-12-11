@@ -109,6 +109,18 @@ class WebFrontendGuards(unittest.TestCase):
         src = _read("web/y/locallib.js")
         self.assertIn("Array.isArray(v) && (!d.pos[k]", src)
 
+    def test_tv_imports_everything_it_calls(self):
+        src = _read("web/y/tv.js")
+        # navigate() is called for the TV-mode auto-channel but was never
+        # imported: a ReferenceError in the timer, channel never opened
+        self.assertIn("navigate(`/channel/${CHANNEL_ID}`)", src)
+        self.assertIn("closePopup, navigate } from \"./core.js\"", src)
+
+    def test_tv_down_in_bar_leaves_the_bar(self):
+        src = _read("web/y/tv.js")
+        self.assertIn("function leaveBarDown()", src)
+        self.assertIn('k === "ArrowDown") { e.preventDefault(); e.stopImmediatePropagation(); leaveBarDown();', src)
+
 
 if __name__ == "__main__":
     unittest.main()
