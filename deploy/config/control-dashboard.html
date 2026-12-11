@@ -828,7 +828,7 @@
         api('POST', '/power/off').then(function () {
           el = document.getElementById('sleepTimerDisplay');
           el.textContent = 'TV standby sent';
-        });
+        }).catch(function () {});
       }
     }, 1000);
   }
@@ -1126,12 +1126,12 @@
     fetchWithRetry(BASE + '/system', { cache: 'no-store' })
       .then(function (r) { return r.ok ? r.json() : {}; })
       .then(function (d) {
-        navigator.clipboard.writeText(JSON.stringify(d, null, 2));
+        navigator.clipboard.writeText(JSON.stringify(d, null, 2)).then(function () {
         var btn = event.target;
         var old = btn.textContent;
         btn.textContent = 'Copied!';
         setTimeout(function () { btn.textContent = old; }, 1500);
-      });
+      }).catch(function () {});
   }
 
   // Auto-fetch system info on load

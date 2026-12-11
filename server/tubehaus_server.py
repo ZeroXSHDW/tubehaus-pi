@@ -8975,8 +8975,8 @@ class H(BaseHTTPRequestHandler):
             try:
                 with open("/tmp/tubehaus_thermal_quality", "w") as f:
                     f.write(q)
-            except Exception:
-                pass
+            except Exception as e:
+                log("thermal", "write FAIL: %s" % repr(e)[:80])
             return self.send(200, {"ok": True, "quality": q})
         if p.endswith("/api/p/yt/hub/profile"):
             # The kiosk hub profile: same-origin pages (the hub page) and
@@ -8988,8 +8988,12 @@ class H(BaseHTTPRequestHandler):
             if site == "cross-site" or (origin is not None and urllib.parse.urlsplit(origin).netloc.lower() != host):
                 return self.send(403, {"error": "Not allowed from another web site"})
             prof = body.get("profile") if isinstance(body.get("profile"), str) else ""
-            if not _hub_profile_set(prof):
-                return self.send(400, {"error": "unknown hub profile"})
+            try:
+                if not _hub_profile_set(prof):
+                    return self.send(400, {"error": "unknown hub profile"})
+            except Exception as e:
+                log("hub", "profile set FAIL: %s" % repr(e)[:80])
+                return self.send(500, {"error": "profile save failed"})
             return self.send(200, {"profile": _hub_profile_get()})
         if p.endswith("/api/p/server/setup"):
             code, d = setup_finish(body, self.client_ip())
@@ -9036,7 +9040,6 @@ class H(BaseHTTPRequestHandler):
         if p.endswith("/api/p/thermal/quality"):
             log("thermal", "POST client_ip=%s q=%s" % (self.client_ip(), self.qs().get("q", [""])[0]))
             return self.send(403, {"error": "localhost only", "handler": "v2"})
-            return self.send(403, {"error": "Not available on public instances"})
         if p.endswith("/yt/export"):
             name, ctype, data = ytlib_export(str(body.get("format", "")), (body.get("lib") if isinstance(body.get("lib"), dict) else {})
                                              if PUBLIC_MODE or guest() or isinstance(body.get("lib"), dict) else None)
