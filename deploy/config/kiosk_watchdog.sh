@@ -113,6 +113,14 @@ log_json() {
     echo "$json" >> "$LOG_FILE.jsonl"
 }
 
+# Tell systemd we are alive (deploy/kiosk-watchdog.service sets
+# WatchdogSec=120; without this ping systemd kills us as hung).
+notify_watchdog() {
+    if [ -n "${NOTIFY_SOCKET:-}" ] && command -v systemd-notify >/dev/null 2>&1; then
+        systemd-notify WATCHDOG=1 2>/dev/null || true
+    fi
+}
+
 # ============================================================
 # Helpers
 # ============================================================
@@ -546,6 +554,7 @@ setup_audio
 # Wait for TubeHaus
 log "Waiting for TubeHaus..."
 for i in {1..60}; do
+    notify_watchdog
     if check_tubehaus; then
         log "TubeHaus is ready"
         break
@@ -556,6 +565,7 @@ done
 # Wait for CEC bridge
 log "Waiting for CEC volume bridge..."
 for i in {1..30}; do
+    notify_watchdog
     if check_cec_bridge; then
         vol=$(get_cec_volume | awk '{print $1}')
         mute=$(get_cec_volume | awk '{print $2}')
@@ -576,6 +586,7 @@ fi
 # Main Loop
 # ============================================================
 while true; do
+    notify_watchdog
     now=$(date +%s)
 
     # X11 check

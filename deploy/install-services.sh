@@ -19,12 +19,12 @@ REPO_DIR="${REPO_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 CEC_VOLUME="$REPO_DIR/cec_volume.py"
 CONTROL_SERVER="$REPO_DIR/deploy/config/control-server.py"
 CONTROL_DASHBOARD="$REPO_DIR/deploy/config/control-dashboard.html"
-WATCHDOG="$REPO_DIR/kiosk_watchdog.sh"
+WATCHDOG="$REPO_DIR/deploy/config/kiosk_watchdog.sh"
 PI_DETECT="$REPO_DIR/deploy/config/pi-detect.sh"
 XINITRC="$REPO_DIR/deploy/config/xinitrc"
 ASOUNDRC="$REPO_DIR/deploy/config/asoundrc"
 BASH_PROFILE="$REPO_DIR/deploy/config/bash_profile"
-SETUP_HDMI_AUDIO="$REPO_DIR/setup-hdmi-audio.sh"
+SETUP_HDMI_AUDIO="$REPO_DIR/deploy/config/setup-hdmi-audio.sh"
 CEC_AUTO_CONNECT="$REPO_DIR/deploy/config/cec-auto-connect.sh"
 CEC_DISCOVER_KEYMAP="$REPO_DIR/deploy/config/cec-discover-keymap.sh"
 EXT_DIR="$REPO_DIR/tubehaus_ext"
@@ -123,24 +123,25 @@ sudo -u "$TARGET_USER" bash "$USER_HOME/setup-hdmi-audio.sh" 2>/dev/null || warn
 
 # 4. Install systemd service units
 log "Installing systemd service units..."
-SERVICE_FILES=(
-    "$REPO_DIR/deploy/tubehaus-cec-volume.service"
-    "$REPO_DIR/deploy/control-dashboard.service"
-    "$REPO_DIR/deploy/kiosk-watchdog.service"
-)
-for svc in "${SERVICE_FILES[@]}"; do
-    if [ -f "$svc" ]; then
-        cp "$svc" /etc/systemd/system/
-        log "  Installed $(basename "$svc")"
+install_unit() {
+    local src="$1" name="$2"
+    if [ -f "$src" ]; then
+        cp "$src" "/etc/systemd/system/$name"
+        log "  Installed $name"
     else
-        warn "Service file not found: $svc"
+        warn "Service file not found: $src"
+    fi
+}
+install_unit "$REPO_DIR/deploy/tubehaus-cec-volume.service" tubehaus-cec-volume.service
+install_unit "$REPO_DIR/deploy/control-dashboard.service" tubehaus-control-dashboard.service
+install_unit "$REPO_DIR/deploy/kiosk-watchdog.service" tubehaus-kiosk-watchdog.service
+
+# Point unit paths at $USER_HOME (templates default to /home/user)
+for unit in tubehaus-cec-volume.service tubehaus-control-dashboard.service tubehaus-kiosk-watchdog.service; do
+    if [ -f "/etc/systemd/system/$unit" ]; then
+        sed -i "s|/home/user|$USER_HOME|g" "/etc/systemd/system/$unit"
     fi
 done
-
-# Fix service ExecStart paths to point to /home/user copies
-sed -i "s|ExecStart=/usr/bin/python3 /home/user/cec_volume.py|ExecStart=/usr/bin/python3 $USER_HOME/cec_volume.py|" /etc/systemd/system/tubehaus-cec-volume.service
-sed -i "s|ExecStart=/usr/bin/python3 /home/user/tubehaus-cec-tweaks/deploy/config/control-server.py|ExecStart=/usr/bin/python3 $USER_HOME/control-server.py|" /etc/systemd/system/tubehaus-control-dashboard.service
-sed -i "s|ExecStart=/bin/bash /home/user/tubehaus-cec-tweaks/deploy/config/kiosk_watchdog.sh|ExecStart=/bin/bash $USER_HOME/kiosk_watchdog.sh|" /etc/systemd/system/tubehaus-kiosk-watchdog.service
 
 # Remove old non-prefixed service files if they exist from a previous install
 rm -f /etc/systemd/system/control-dashboard.service /etc/systemd/system/kiosk-watchdog.service
