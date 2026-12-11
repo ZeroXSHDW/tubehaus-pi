@@ -18,7 +18,7 @@
 #   POST /track/next                            -> skip to next video
 #   POST /track/prev                            -> skip to previous video
 #   POST /power/off                             -> send CEC standby to TV
-import json, os, re, signal, socket, subprocess, threading, time
+import json, os, random, re, signal, socket, subprocess, threading, time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 STATE_FILE = os.environ.get("CEC_STATE_FILE", "/home/user/.kiosk_volume")
@@ -1203,6 +1203,10 @@ def auto_standby_watchdog():
 
 def listen():
     backoff = 1.0
+    max_backoff = 30.0
+    max_consecutive_failures = 10
+    consecutive_failures = 0
+    hardware_unavailable = False
     # Check for CEC adapter at startup
     adapter = os.environ.get("CEC_ADAPTER", "/dev/cec0")
     adapter_found = False
@@ -1215,9 +1219,23 @@ def listen():
     
     if not adapter_found:
         log("WARNING: No CEC adapter found, running in HTTP-only mode (no CEC hardware control)")
-        return
+        hardware_unavailable = True
     
     while not stop.is_set():
+        if hardware_unavailable:
+            # Slow retry when no CEC hardware is present
+            if stop.wait(30.0):
+                return
+            # Re-check for adapter
+            for cand in [adapter, "/dev/cec", "/dev/cec0", "/dev/ttyACM0", "/dev/ttyUSB0"]:
+                if os.path.exists(cand):
+                    os.environ["CEC_ADAPTER"] = cand
+                    log("CEC adapter appeared at %s; resuming CEC control" % cand)
+                    hardware_unavailable = False
+                    consecutive_failures = 0
+                    backoff = 1.0
+                    break
+            continue
         log("starting cec-client (%s)" % " ".join(cec_client_cmd()))
         try:
             lenv = dict(os.environ)
@@ -1226,16 +1244,24 @@ def listen():
             p = subprocess.Popen(cec_client_cmd(), stdout=subprocess.PIPE,
                                  stderr=subprocess.STDOUT, text=True, bufsize=1, env=lenv)
         except FileNotFoundError:
+            consecutive_failures += 1
             log("cec-client not installed; retrying in %ds" % backoff)
             if stop.wait(backoff):
                 return
-            backoff = min(backoff * 2, 30)
+            backoff = min(backoff * 2 + random.uniform(0, 1), max_backoff)
+            if consecutive_failures >= max_consecutive_failures:
+                hardware_unavailable = True
+                log("CEC hardware unavailable after %d consecutive failures; retrying every 30s" % max_consecutive_failures)
             continue
         except Exception as e:
+            consecutive_failures += 1
             log("cec-client start failed: %s; retrying in %ds" % (e, backoff))
             if stop.wait(backoff):
                 return
-            backoff = min(backoff * 2, 30)
+            backoff = min(backoff * 2 + random.uniform(0, 1), max_backoff)
+            if consecutive_failures >= max_consecutive_failures:
+                hardware_unavailable = True
+                log("CEC hardware unavailable after %d consecutive failures; retrying every 30s" % max_consecutive_failures)
             continue
         # Track how long cec-client stays alive; only reset backoff if it
         # runs long enough to be considered healthy (>10s). A quick crash
@@ -1261,15 +1287,20 @@ def listen():
             break
         uptime = time.time() - start
         if uptime > 10 and line_count > 0:
-            # cec-client was healthy: reset backoff
+            # cec-client was healthy: reset backoff and failure counter
             backoff = 1.0
+            consecutive_failures = 0
             log("cec-client exited cleanly after %.1fs (%d traffic lines); reconnecting in 1s" % (uptime, line_count))
         else:
             # cec-client crashed quickly or produced no traffic: back off
+            consecutive_failures += 1
             log("cec-client exited after %.1fs (%d traffic lines); reconnecting in %ds" % (uptime, line_count, backoff))
             if stop.wait(backoff):
                 return
-            backoff = min(backoff * 2, 30)
+            backoff = min(backoff * 2 + random.uniform(0, 1), max_backoff)
+            if consecutive_failures >= max_consecutive_failures:
+                hardware_unavailable = True
+                log("CEC hardware unavailable after %d consecutive failures; retrying every 30s" % max_consecutive_failures)
 
 
 def doctor():

@@ -552,7 +552,7 @@
   }
 
   function fetchVpnStatus() {
-    fetch(BASE + '/health', { cache: 'no-store' })
+    fetchWithRetry(BASE + '/health', { cache: 'no-store' })
       .then(function (r) { return r.ok ? r.json() : {}; })
       .then(function (d) {
         var warp = d.warp || 'off';
@@ -585,7 +585,7 @@
   }
 
   function fetchStatus() {
-    fetch(BASE + '/volume', { cache: 'no-store' })
+    fetchWithRetry(BASE + '/volume', { cache: 'no-store' })
       .then(function (r) { return r.ok ? r.json() : {}; })
       .then(updateStatus)
       .catch(function () {
@@ -595,7 +595,7 @@
   }
 
   function fetchNowPlaying() {
-    fetch(BASE + '/now-playing', { cache: 'no-store' })
+    fetchWithRetry(BASE + '/now-playing', { cache: 'no-store' })
       .then(function (r) { return r.ok ? r.json() : {}; })
       .then(function (d) {
         updateNowPlayingUI(d.now_playing);
@@ -606,7 +606,7 @@
   // Kiosk hub profile, via this dashboard server's proxy to TubeHaus.
   // The TV extension polls the same endpoint and switches within ~30s.
   function fetchHubProfile() {
-    fetch('/hub-profile', { cache: 'no-store' })
+    fetchWithRetry('/hub-profile', { cache: 'no-store' })
       .then(function (r) { return r.ok ? r.json() : {}; })
       .then(function (d) {
         document.getElementById('hubProfileNow').textContent = (d && d.profile) || 'Default EDM channels';
@@ -615,7 +615,7 @@
   }
 
   function hubSet(profile) {
-    fetch('/hub-profile', {
+    fetchWithRetry('/hub-profile', {
       method: 'POST', cache: 'no-store',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ profile: profile })
@@ -626,10 +626,23 @@
       .catch(function () {});
   }
 
+  function fetchWithRetry(url, opts, retries, baseDelay) {
+    if (retries === undefined) retries = 3;
+    if (baseDelay === undefined) baseDelay = 500;
+    return fetch(url, opts).catch(function (err) {
+      if (retries > 0) {
+        var delay = baseDelay * Math.pow(2, 3 - retries) + Math.floor(Math.random() * 300);
+        return new Promise(function (resolve) { setTimeout(resolve, delay); })
+          .then(function () { return fetchWithRetry(url, opts, retries - 1, baseDelay); });
+      }
+      throw err;
+    });
+  }
+
   function api(method, path, body) {
     var opts = { method: method, cache: 'no-store' };
     if (body) { opts.headers = { 'Content-Type': 'application/json' }; opts.body = JSON.stringify(body); }
-    return fetch(BASE + path, opts);
+    return fetchWithRetry(BASE + path, opts);
   }
 
   function setVol(v) {
@@ -699,7 +712,7 @@
   setInterval(refreshLogs, 30000);
 
   function fetchChannels() {
-    fetch(BASE + '/settings', { cache: 'no-store' })
+    fetchWithRetry(BASE + '/settings', { cache: 'no-store' })
       .then(function (r) { return r.ok ? r.json() : {}; })
       .then(function (d) {
         var ids = d.settings && d.settings.channel_ids || [];
@@ -729,7 +742,7 @@
   }
 
   function loadSettings() {
-    fetch(BASE + '/settings', { cache: 'no-store' })
+    fetchWithRetry(BASE + '/settings', { cache: 'no-store' })
       .then(function (r) { return r.ok ? r.json() : {}; })
       .then(function (d) {
         var s = d.settings || {};
@@ -877,7 +890,7 @@
   }
 
   function refreshLogs() {
-    fetch(BASE + '/logs', { cache: 'no-store' })
+    fetchWithRetry(BASE + '/logs', { cache: 'no-store' })
       .then(function (r) { return r.ok ? r.json() : {}; })
       .then(function (d) {
         var logs = d.logs || [];
@@ -891,7 +904,7 @@
   }
 
   function fetchDevices() {
-    fetch(BASE + '/device/list', { cache: 'no-store' })
+    fetchWithRetry(BASE + '/device/list', { cache: 'no-store' })
       .then(function (r) { return r.ok ? r.json() : {}; })
       .then(function (d) {
         var devs = d.devices || [];
