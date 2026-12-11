@@ -8689,7 +8689,7 @@ class H(BaseHTTPRequestHandler):
                 return self.send(400 if d.get("error") else 200, d)
         # QR code pairing: a phone scans http://<tv>/?cast=<device_id> and lands here.
         # Register the screen as online and serve a remote-control page.
-        if p == "/" and self.qs().get("cast"):
+        if not p and self.qs().get("cast"):
             did = _cast_id(self.qs().get("cast"))
             if not did:
                 return self.send(400, {"error": "bad cast id"})
