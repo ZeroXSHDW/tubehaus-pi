@@ -280,22 +280,31 @@ def set_vol(v):
             send_cec_volume(old_vol, vol)
 
 
-def send_cec_command(cmd):
-    """Send a raw CEC command via cec-client (e.g. 'tx 50:44:41' for Vol Up)."""
+def send_cec_command(cmd, retries=3, base_delay=0.2):
+    """Send a raw CEC command via cec-client (e.g. 'tx 50:44:41' for Vol Up).
+    Retries with exponential backoff on failure so transient CEC bus
+    contention does not drop volume/remote commands."""
     lenv = dict(os.environ)
     if os.environ.get("CEC_ADAPTER"):
         lenv["CEC_ADAPTER"] = os.environ["CEC_ADAPTER"]
-    with cec_lock:
-        try:
-            p = subprocess.Popen(["cec-client", "-s", "-d", "5", "-o", CEC_NAME],
-                                 stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
-                                 stderr=subprocess.DEVNULL, text=True, env=lenv)
+    last_err = None
+    for attempt in range(1, retries + 1):
+        with cec_lock:
             try:
-                p.communicate(cmd + "\n", timeout=3)
-            except Exception:
-                p.kill()
-        except Exception:
-            pass
+                p = subprocess.Popen(["cec-client", "-s", "-d", "5", "-o", CEC_NAME],
+                                     stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                                     stderr=subprocess.DEVNULL, text=True, env=lenv)
+                try:
+                    p.communicate(cmd + "\n", timeout=3)
+                    return  # success
+                except Exception:
+                    p.kill()
+            except Exception as e:
+                last_err = e
+        if attempt < retries:
+            time.sleep(base_delay * (2 ** (attempt - 1)))
+    if last_err:
+        log("send_cec_command failed after %d retries: %s" % (retries, last_err))
 
 
 def send_cec_volume(old_vol, new_vol):

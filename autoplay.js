@@ -475,6 +475,11 @@
   }
 
   function fetchQueue(cb) {
+    if (fetchInProgress || hubFetchInProgress) {
+      // a fetch is already in progress; skip this request to avoid duplicate queue loads
+      cb && cb();
+      return;
+    }
     refreshHubProfile();   // pick up hub switches made in the web UI since the last fetch
     if (HUB_ACTIVE) { fetchHubQueue(cb); return; }
     fetchChannelQueue(cb);
