@@ -71,6 +71,11 @@ class KioskSessionFiles(unittest.TestCase):
         self.assertNotIn("systemctl reload", conf)
         self.assertNotIn("kiosk_watchdog.log.old", conf)
 
+    def test_setup_hdmi_audio_detects_card_dynamically(self):
+        script = _read("deploy/config/setup-hdmi-audio.sh")
+        self.assertIn("/proc/asound/cards", script)
+        self.assertNotIn("card 1", script)
+
 
 if __name__ == "__main__":
     unittest.main()
