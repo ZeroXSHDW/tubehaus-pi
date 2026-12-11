@@ -16,10 +16,25 @@
   // Configuration (can be overridden by preferences.env via yt.settings)
   // ============================================================
   var CHANNEL_IDS = [
+    // Most popular EDM live-set channels first — these auto-play before the rest
+    'UCEdvpU2pFRCVqU6yIPyTpMQ',   // Marshmello (@marshmello) — EDM festival live sets, 58M subs
+    'UCIjYyZxkFucP_W-tmXg_9Ow',   // Calvin Harris (@calvinharris) — EDM/pop festival sets, 19.7M subs
+    'UC5H_KXkPbEsGs0tFt8R35mA',   // Martin Garrix (@martingarrix) — mainstage festival live sets, 15M subs
+    'UC1l7wYrva1qCH-wgqcHaaRg',   // David Guetta (@davidguetta) — EDM/pop festival sets, 15M+ subs
+    'UCPNokRZ9hacjIQ3IQL6HNUQ',   // Zedd (@zedd) — live sets / festival recaps, 6.3M subs
+    'UCpDJl2EmP7Oh90Vylx0dZtA',   // Spinnin' Records (@spinninrecords) — dance label, 32M subs
+    'UCnr1-8gbgQ7YFd8twlBDhhg',   // FISHER (@fisher) — tech house live sets
+    'UCVvv7hEv2StiEdNarVoWelQ',   // Excision (@excisionofficial) — dubstep live sets (Lost Lands)
+    'UCv0tIDoaBZCTXQvVO4zosng',   // ILLENIUM (@illenium) — melodic dubstep live sets
+    'UC5HEq5U--O5nn134mizyCcw',   // Swedish House Mafia (@swedishhousemafia) — live reunion sets
+    'UCYEK6xds6eo-3tr4xRdflmQ',   // deadmau5 — tech-house/EDM
+    'UCuCFbUOszL3QkYVUWZzKH8Q',   // Musical Freedom (@tiesto) — Tiësto
+    'UCsN8M73DMWa8SPp5o_0IAQQ',   // Tomorrowland (@tomorrowland) — mainstage festival sets
+    'UCX9fOfRkHANZM8iFWhMSpNg',   // UMF TV (@umftv) — Ultra Music Festival live sets
+    // Remaining popular EDM / club / festival channels
     'UCPKT_csvP72boVX0XrMtagQ',   // Cercle (@cercle) — cinematic EDM live sets
     'UCGBpxWJr9FNOcFYA5GkKrMg',   // Boiler Room (@boilerroom) — club & rave sets
     'UCr45VhwCBYwMfdN-gz7W_OA',   // Insomniac (@insomniac) — EDC festival full sets
-    'UCsN8M73DMWa8SPp5o_0IAQQ',   // Tomorrowland (@tomorrowland) — mainstage festival sets
     'UCV6qd2kF9ShJj_vaej6AJ9Q',   // Awakenings (@awakeningsevent) — techno festival sets
     'UCr8oc-LOaApCXWLjL7vdsgw',   // UKF Drum & Bass (@ukfdrumandbass) — DnB/bass
     'UCfLFTP1uTuIizynWsZq2nkQ',   // UKF Dubstep (@ukfdubstep) — dubstep
@@ -27,8 +42,6 @@
     'UCQdCIrTpkhEH5Z8KPsn7NvQ',   // Mixmag (@mixmag) — The Lab live sets
     'UCJ6td3C9QlPO9O_J5dF4ZzA',   // Monstercat (@Monstercat) — label showcase sets
     'UC5nc_ZtjKW1htCVZVRxlQAQ',   // MrSuicideSheep (@MrSuicideSheep) — melodic/chill electronic
-    'UCX9fOfRkHANZM8iFWhMSpNg',   // UMF TV (@umftv) — Ultra Music Festival live sets
-    'UCpDJl2EmP7Oh90Vylx0dZtA',   // Spinnin' Records (@spinninrecords) — dance label, 32M subs
     'UCGZXYc32ri4D0gSLPf2pZXQ',   // Armada Music TV (@armadamusictv) — 5.5M subs dance label
     'UCVE-ybBDg3UHSUylEVdPAsw',   // Above & Beyond (@aboveandbeyond) — trance live sets
     'UCC1qRH2kSGu7AzBwqEPVnjg',   // Anjunabeats (@anjunabeats) — trance label sets
@@ -46,8 +59,6 @@
     'UCgE_8JCb1dsweUxuCOW96Pg',   // Ushuaïa Ibiza (@ushuaiaibiza) — iconic open-air
     'UCtqJjb-miZrlCYrQq4iXfgQ',   // @DJICEKTV (default / private channel)
     'UCalCDSmZAYD73tqVZ4l8yJg',   // A State Of Trance (@asot) — Armin van Buuren trance
-    'UCuCFbUOszL3QkYVUWZzKH8Q',   // Musical Freedom (@tiesto) — Tiësto
-    'UCYEK6xds6eo-3tr4xRdflmQ',   // deadmau5 — tech-house/EDM
     'UCpm-eB6U_qtPYYQC7kjlNIA',   // CamelPhat — melodic techno
     'UC6iin46o7SrAsnl9ig__vlw',   // RÜFÜS DU SOL — live electronic
     'UCozj7uHtfr48i6yX6vkJzsA',   // This Never Happened (@lane8) — deep house
@@ -65,17 +76,8 @@
     'UC8y7Xa0E1Lo6PnVsu2KJbOA',   // Don Diablo (@DonDiablo) — future house
     'UC-EVnno6x6-aAG6g1ZVoN3A',   // Oliver Heldens (@OliverHeldens) — future house
     'UCmKm7HJdOfkWLyml-fzKlVg',   // Afrojack (@Afrojack) — house/big room
-    'UC5H_KXkPbEsGs0tFt8R35mA',   // Martin Garrix (@martingarrix) — mainstage festival live sets, 15M subs
-    'UCIjYyZxkFucP_W-tmXg_9Ow',   // Calvin Harris (@calvinharris) — EDM/pop festival sets, 19.7M subs
-    'UC5HEq5U--O5nn134mizyCcw',   // Swedish House Mafia (@swedishhousemafia) — live reunion sets
-    'UCVvv7hEv2StiEdNarVoWelQ',   // Excision (@excisionofficial) — dubstep live sets (Lost Lands)
-    'UCv0tIDoaBZCTXQvVO4zosng',   // ILLENIUM (@illenium) — melodic dubstep live sets
-    'UCnr1-8gbgQ7YFd8twlBDhhg',   // FISHER (@fisher) — tech house live sets
-    'UCPNokRZ9hacjIQ3IQL6HNUQ',   // Zedd (@zedd) — live sets / festival recaps, 6.3M subs
     'UCCrHGOX6Uoj5PndNIoRkoFw',   // Carl Cox (@carlcox) — techno live sets
     'UCa4HoeRdmCZ1JYy_jqLxFRw',   // Andy C (@andycofficial) — drum & bass live sets
-    'UC1l7wYrva1qCH-wgqcHaaRg',   // David Guetta (@davidguetta) — EDM/pop festival sets, 15M+ subs
-    'UCEdvpU2pFRCVqU6yIPyTpMQ',   // Marshmello (@marshmello) — EDM festival live sets, 58M subs
   ];
   var START_CHANNEL = 0;
   var MAX_AGE = 1 * 60 * 60 * 1000;       // refresh full catalogue every 1 h

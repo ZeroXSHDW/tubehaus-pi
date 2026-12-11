@@ -2968,6 +2968,52 @@ HUBS = {
         "UCVE-ybBDg3UHSUylEVdPAsw",  # Above & Beyond
         "UCC1qRH2kSGu7AzBwqEPVnjg",  # Anjunabeats
         "UCJEKlziKdxoos1qbptjGgLg",  # DJ Mag
+        "UC5nc_ZtjKW1htCVZVRxlQAQ",  # MrSuicideSheep
+        "UCpDJl2EmP7Oh90Vylx0dZtA",  # Spinnin' Records
+        "UCGZXYc32ri4D0gSLPf2pZXQ",  # Armada Music TV
+        "UCw49uOTAJjGUdoAeUcp7tOg",  # Hospital Records
+        "UCnOxaDXBiBXg9Nn9hKWu6aw",  # Defected Records
+        "UCD7UAd18FFkcJ22wxNNwq7A",  # Dirtybird
+        "UCEpSQWHN-ZBcT6n4_paHO_A",  # Fabric London
+        "UCtUI3CJsQazs3WAaEE3ce9w",  # Dekmantel
+        "UCXAuu4lli9oBgKZVGapNvBw",  # DGTL Festival
+        "UCmqKuYoZCI7D6FQzDv5nKNw",  # NTS Radio
+        "UCDHvlud7Hf86FxFsogrBcMg",  # Resident Advisor
+        "UCDxMwHtvoQ2WzfgbpHdN5dQ",  # elrow
+        "UC072CZUvhdCg6Dsdvc18NkQ",  # Hï Ibiza
+        "UCgE_8JCb1dsweUxuCOW96Pg",  # Ushuaïa Ibiza
+        "UCtqJjb-miZrlCYrQq4iXfgQ",  # DJ ICEKTV
+        "UCalCDSmZAYD73tqVZ4l8yJg",  # A State Of Trance
+        "UCuCFbUOszL3QkYVUWZzKH8Q",  # Musical Freedom / Tiësto
+        "UCYEK6xds6eo-3tr4xRdflmQ",  # deadmau5
+        "UCpm-eB6U_qtPYYQC7kjlNIA",  # CamelPhat
+        "UC6iin46o7SrAsnl9ig__vlw",  # RÜFÜS DU SOL
+        "UCozj7uHtfr48i6yX6vkJzsA",  # This Never Happened / Lane 8
+        "UC7RZ3YtxzlR61_3kfjdolAA",  # Creamfields
+        "UCrj3oAIA8BijBvjlT93JSIA",  # Jamie Jones / Paradise
+        "UCLhuQUWhj-COLxc8gFWQl3A",  # ANTS / United Ants
+        "UClJz6TjG4c3_XymRzJTm4aQ",  # Adam Beyer / Drumcode
+        "UCB-7IEpKGIdXkgGUObE5D5A",  # STMPD RCRDS / Martin Garrix label
+        "UC8nidfOKkcgpO6tfc9OSdBQ",  # OWSLA / Skrillex label
+        "UCOjTxt7xBAjh1NraToYYlog",  # Eric Prydz
+        "UCH3RGiX9bimOPwQmEgrMAtg",  # Afterlife / Tale Of Us
+        "UCywgIB7Wd2woy5se8ReOpmw",  # Mad Decent / Diplo label
+        "UCrUT57KGEzrCrmLb4PRgluw",  # Dim Mak / Steve Aoki label
+        "UCnhHe0_bk_1_0So41vsZvWw",  # Revealed Music / Hardwell label
+        "UC8y7Xa0E1Lo6PnVsu2KJbOA",  # Don Diablo
+        "UC-EVnno6x6-aAG6g1ZVoN3A",  # Oliver Heldens
+        "UCmKm7HJdOfkWLyml-fzKlVg",  # Afrojack
+        "UC5H_KXkPbEsGs0tFt8R35mA",  # Martin Garrix
+        "UCIjYyZxkFucP_W-tmXg_9Ow",  # Calvin Harris
+        "UC5HEq5U--O5nn134mizyCcw",  # Swedish House Mafia
+        "UCVvv7hEv2StiEdNarVoWelQ",  # Excision
+        "UCv0tIDoaBZCTXQvVO4zosng",  # ILLENIUM
+        "UCnr1-8gbgQ7YFd8twlBDhhg",  # FISHER
+        "UCPNokRZ9hacjIQ3IQL6HNUQ",  # Zedd
+        "UCCrHGOX6Uoj5PndNIoRkoFw",  # Carl Cox
+        "UCa4HoeRdmCZ1JYy_jqLxFRw",  # Andy C
+        "UC1l7wYrva1qCH-wgqcHaaRg",  # David Guetta
+        "UCEdvpU2pFRCVqU6yIPyTpMQ",  # Marshmello
     ]},
 }
 # Rap listings are full of beats to rap over, karaoke and reactions: not music videos.
