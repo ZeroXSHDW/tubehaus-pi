@@ -38,5 +38,22 @@ class InstallServices(unittest.TestCase):
             self.assertIn(name, script)  # enabled/started by the loops below
 
 
+class InstallKiosk(unittest.TestCase):
+    def test_referenced_repo_paths_exist(self):
+        script = _read("deploy/config/install-kiosk.sh")
+        for rel in sorted(set(re.findall(r"(?:^|[\s|])((?:deploy|tubehaus_ext)/[A-Za-z0-9_./-]+)", script, re.M))):
+            self.assertTrue(os.path.exists(os.path.join(ROOT, os.path.normpath(rel))), rel)
+
+    def test_enabled_units_are_installed(self):
+        script = _read("deploy/config/install-kiosk.sh")
+        installed = set()
+        for line in script.splitlines():
+            if "sudo cp" in line and "/etc/systemd/system/" in line:
+                installed.add(line.rsplit("/", 1)[-1].strip().strip('"'))
+        enabled = set(re.findall(r"systemctl enable --now (\S+)", script))
+        self.assertTrue(enabled)
+        self.assertLessEqual(enabled, installed)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -60,32 +60,19 @@ sudo bash deploy/config/cec-auto-connect.sh
 
 # ---------------------------------------------------------------- 5. Systemd services
 log "Installing systemd services..."
-sudo cp deploy/tubehaus-cec-volume.service /etc/systemd/system/
-sudo cp deploy/control-dashboard.service /etc/systemd/system/
-sudo cp deploy/kiosk-watchdog.service /etc/systemd/system/
+sudo cp deploy/tubehaus-cec-volume.service /etc/systemd/system/tubehaus-cec-volume.service
+sudo cp deploy/control-dashboard.service /etc/systemd/system/tubehaus-control-dashboard.service
+sudo cp deploy/kiosk-watchdog.service /etc/systemd/system/tubehaus-kiosk-watchdog.service
 
 # Fix service files: replace 'user' with actual username and fix paths
 for svc in /etc/systemd/system/tubehaus-cec-volume.service /etc/systemd/system/tubehaus-control-dashboard.service /etc/systemd/system/tubehaus-kiosk-watchdog.service; do
     sudo sed -i "s|^User=user$|User=$USERNAME|" "$svc"
-    sudo sed -i "s|WorkingDirectory=/home/user|WorkingDirectory=$HOME_DIR|" "$svc"
+    sudo sed -i "s|/home/user|$HOME_DIR|g" "$svc"
 done
-# Fix specific ExecStart paths
-sudo sed -i "s|ExecStart=/usr/bin/python3 /home/user/cec_volume.py|ExecStart=/usr/bin/python3 $HOME_DIR/cec_volume.py|" /etc/systemd/system/tubehaus-cec-volume.service
-sudo sed -i "s|ExecStart=/usr/bin/python3 /home/user/tubehaus/deploy/config/control-server.py|ExecStart=/usr/bin/python3 $HOME_DIR/control-server.py|" /etc/systemd/system/tubehaus-control-dashboard.service
-sudo sed -i "s|ExecStart=/bin/bash /home/user/tubehaus/deploy/config/kiosk_watchdog.sh|ExecStart=/bin/bash $HOME_DIR/kiosk_watchdog.sh|" /etc/systemd/system/tubehaus-kiosk-watchdog.service
 
 # Copy CEC volume bridge script to expected location
 cp cec_volume.py "$HOME_DIR/cec_volume.py"
 chmod +x "$HOME_DIR/cec_volume.py"
-
-# Copy control dashboard files
-cp deploy/config/control-server.py "$HOME_DIR/control-server.py"
-cp deploy/config/control-dashboard.html "$HOME_DIR/control-dashboard.html"
-chmod 644 "$HOME_DIR/control-server.py" "$HOME_DIR/control-dashboard.html"
-
-# Copy watchdog script
-cp deploy/config/kiosk_watchdog.sh "$HOME_DIR/kiosk_watchdog.sh"
-chmod +x "$HOME_DIR/kiosk_watchdog.sh"
 
 # Copy control dashboard files
 cp deploy/config/control-server.py "$HOME_DIR/control-server.py"
@@ -121,7 +108,7 @@ chmod +x "$HOME_DIR/cec-discover-keymap.sh"
 
 # Copy Chromium extension
 mkdir -p "$HOME_DIR/tubehaus_ext"
-cp deploy/config/../tubehaus_ext/autoplay.js deploy/config/../tubehaus_ext/manifest.json "$HOME_DIR/tubehaus_ext/" 2>/dev/null || true
+cp tubehaus_ext/autoplay.js tubehaus_ext/manifest.json "$HOME_DIR/tubehaus_ext/"
 chown -R "$USERNAME:$USERNAME" "$HOME_DIR/tubehaus_ext" 2>/dev/null || true
 
 # Copy logrotate config
@@ -148,7 +135,8 @@ if [ -f /boot/firmware/config.txt ] || [ -f /boot/config.txt ]; then
     echo "  max_framebuffer_height=1080"
     echo "  gpu_mem=128"
     echo ""
-    read -p "Apply these HDMI settings to $BOOT_CONFIG now? [y/N] " -n 1 -r
+    REPLY=""
+    read -p "Apply these HDMI settings to $BOOT_CONFIG now? [y/N] " -n 1 -r </dev/tty 2>/dev/null || true
     echo
     if [[ $REPLY =~ ^[Yy]$ ]]; then
         sudo cp "$BOOT_CONFIG" "$BOOT_CONFIG.bak.$(date +%s)"
