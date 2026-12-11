@@ -2705,6 +2705,16 @@ class CircuitBreaker(unittest.TestCase):
         self.assertTrue(c["open"])
         self.assertGreater(c["retry_in"], 0)
 
+    def test_tb_frames_deepest_function(self):
+        def boom_inner():
+            raise ValueError("x")
+        try:
+            boom_inner()
+        except ValueError as e:
+            frames = ts._tb_frames(e)
+        self.assertIn("boom_inner", frames)
+        self.assertIn("test_server.py", frames)
+
 
 if __name__ == "__main__":
     unittest.main()

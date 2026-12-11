@@ -784,6 +784,15 @@ def log(tag, msg, t0=None, every=LOG_EVERY):
     print("[%s] %s%s" % (tag, msg, "" if t0 is None else " %dms" % ((now - t0) * 1000)), flush=True)
 
 
+def _tb_frames(e):
+    """Deepest 3 traceback frames as 'file:line func | ...' for one-line FAIL logs."""
+    try:
+        tb = traceback.extract_tb(e.__traceback__)
+    except Exception:
+        return ""
+    return " | ".join("%s:%d %s" % (f.filename.split("/")[-1], f.lineno, f.name) for f in tb[-3:])
+
+
 # ---------- caches: one class, each kind of answer with its own budget in bytes ----------
 # Each hand-written dict used to count entries, never bytes, and kept them until enough had piled up; one
 # kind of answer could hold hundreds of MB. A Cache keeps values as JSON bytes (about a quarter of the
@@ -4608,7 +4617,7 @@ def eng_video(vid, hl="", gl="", fast=False):
             kids = eng_kids(vid)
         except Exception as ex:
             kids = None
-            log("engine", "video %s KIDS FAIL %s" % (vid, repr(ex)[:120]), t0, every=0)
+            log("engine", "video %s KIDS FAIL %s [%s]" % (vid, repr(ex)[:120], _tb_frames(ex)), t0, every=0)
         if kids:
             d, client = kids, "ANDROID_KIDS"
     # nothing gave plain addresses (or SABR is asked for first): what YouTube's own web player gets
@@ -4622,7 +4631,7 @@ def eng_video(vid, hl="", gl="", fast=False):
             tv = eng_tv(vid)
         except Exception as ex:
             tv = None
-            log("engine", "video %s TV FAIL %s" % (vid, repr(ex)[:120]), t0, every=0)
+            log("engine", "video %s TV FAIL %s [%s]" % (vid, repr(ex)[:120], _tb_frames(ex)), t0, every=0)
         if tv:
             d, client = tv, "TVHTML5"
             if not d.get("videoDetails") and web.get("videoDetails"):
@@ -5464,9 +5473,7 @@ def eng_api_now(path, qs, hl="", gl=""):
     except EngError as e:
         return e.code, {"error": str(e)}
     except Exception as e:
-        _tb = traceback.extract_tb(e.__traceback__)
-        _frames = " | ".join("%s:%d %s" % (f.filename.split("/")[-1], f.lineno, f.name) for f in _tb[-3:])
-        log("engine", "%s FAIL %s [%s]" % (p[:60], repr(e)[:160], _frames), every=0)
+        log("engine", "%s FAIL %s [%s]" % (p[:60], repr(e)[:160], _tb_frames(e)), every=0)
         return 500, {"error": "Something went wrong asking YouTube"}
 
 
