@@ -726,6 +726,17 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
             return
+        if path == "/cec/discover":
+            with lock:
+                traffic = list(cec_traffic)
+            body = json.dumps({"traffic": traffic, "key_map": {hex(k): v for k, v in KEY_MAP.items()}}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self._cors()
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if path != "/volume" and path != "/action/pop":
             self.send_response(404)
             self.end_headers()

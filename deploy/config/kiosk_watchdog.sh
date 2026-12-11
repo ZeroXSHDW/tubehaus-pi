@@ -492,6 +492,17 @@ restart_session() {
     pkill -f "openbox" 2>/dev/null || true
     sleep 2
     CACHED_ALSA_CARD=""
+    # Fresh session, fresh timers: stale "since" timestamps from the old
+    # session would otherwise re-trigger a second restart seconds later.
+    audio_silent_since=0
+    video_frozen_since=0
+    video_at_end_since=0
+    buffering_since=0
+    paused_since=0
+    audio_mismatch_since=0
+    chromium_frozen_since=0
+    last_np_id=""
+    last_np_time=0
     start_kiosk
     sleep 8
     setup_audio

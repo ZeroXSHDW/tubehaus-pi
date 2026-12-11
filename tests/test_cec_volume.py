@@ -21,6 +21,13 @@ spec.loader.exec_module(cv)
 
 
 class KeyMap(unittest.TestCase):
+    def test_do_get_serves_cec_discover(self):
+        src = pathlib.Path(__file__).resolve().parent.parent / "cec_volume.py"
+        text = src.read_text(encoding="utf-8")
+        get_section = text.split("def do_GET", 1)[1].split("def do_POST", 1)[0]
+        self.assertIn('path == "/cec/discover"', get_section)
+        self.assertIn('"/volume"', get_section)
+
     def test_default_key_map_has_expected_entries(self):
         self.assertEqual(cv.DEFAULT_KEY_MAP["0x41"], "volume_up")
         self.assertEqual(cv.DEFAULT_KEY_MAP["0x42"], "volume_down")
