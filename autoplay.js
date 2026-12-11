@@ -598,8 +598,8 @@
 
   function switchInputToPi() {
     try {
-      fetch(CEC_BRIDGE_URL + '/input/switch', { method: 'POST', cache: 'no-store' }).catch(function () {});
-    } catch (e) {}
+      fetch(CEC_BRIDGE_URL + '/input/switch', { method: 'POST', cache: 'no-store' }).catch(function (e) { logErr('switchInputToPi', e); });
+    } catch (e) { logErr('switchInputToPi', e); }
   }
 
   function goNextChannel() {
@@ -844,9 +844,9 @@
           method: 'POST', cache: 'no-store',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(np)
-        }).catch(function () {});
+        }).catch(function (e) { logErr('syncNowPlayingToCEC fetch', e); });
       }
-    } catch (e) {}
+    } catch (e) { logErr('syncNowPlayingToCEC', e); }
   }
 
   // ============================================================

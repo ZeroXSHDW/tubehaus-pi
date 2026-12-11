@@ -648,7 +648,7 @@
   function setVol(v) {
     ignoringSlider = true;
     api('POST', '/volume/set', { vol: v, mute: v === 0 })
-      .then(function () { return fetch(BASE + '/volume', { cache: 'no-store' }); })
+      .then(function () { return fetchWithRetry(BASE + '/volume', { cache: 'no-store' }); })
       .then(function (r) { return r.json(); })
       .then(updateStatus)
       .finally(function () { ignoringSlider = false; });
@@ -665,7 +665,7 @@
 
   function setMute(m) {
     api('POST', '/volume/set', { mute: m })
-      .then(function () { return fetch(BASE + '/volume', { cache: 'no-store' }); })
+      .then(function () { return fetchWithRetry(BASE + '/volume', { cache: 'no-store' }); })
       .then(function (r) { return r.json(); })
       .then(updateStatus);
   }
@@ -824,7 +824,7 @@
   }
 
   function backupSettings() {
-    fetch(BASE + '/settings', { cache: 'no-store' })
+    fetchWithRetry(BASE + '/settings', { cache: 'no-store' })
       .then(function (r) { return r.ok ? r.json() : {}; })
       .then(function (d) {
         var blob = new Blob([JSON.stringify(d, null, 2)], { type: 'application/json' });
@@ -991,7 +991,7 @@
     status.textContent = 'Checking TubeHaus...';
     var host = window.location.hostname;
     var tsUrl = window.location.protocol + '//' + host + '/channel/UCtqJjb-miZrlCYrQq4iXfgQ';
-    fetch(tsUrl, { cache: 'no-store' })
+    fetchWithRetry(tsUrl, { cache: 'no-store' })
       .then(function (r) {
         if (r.ok) {
           status.textContent = 'TubeHaus is reachable.';
@@ -1057,7 +1057,7 @@
   function fetchSystemInfo() {
     var el = document.getElementById('systemInfo');
     el.textContent = 'Loading...';
-    fetch(BASE + '/system', { cache: 'no-store' })
+    fetchWithRetry(BASE + '/system', { cache: 'no-store' })
       .then(function (r) { return r.ok ? r.json() : {}; })
       .then(function (d) {
         var s = d.system || {};
@@ -1104,7 +1104,7 @@
   }
 
   function copySystemInfo() {
-    fetch(BASE + '/system', { cache: 'no-store' })
+    fetchWithRetry(BASE + '/system', { cache: 'no-store' })
       .then(function (r) { return r.ok ? r.json() : {}; })
       .then(function (d) {
         navigator.clipboard.writeText(JSON.stringify(d, null, 2));
