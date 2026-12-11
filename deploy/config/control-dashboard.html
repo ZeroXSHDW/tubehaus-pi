@@ -703,13 +703,32 @@
   fetchChannels();
   refreshLogs();
   loadSettings();
-  setInterval(fetchStatus, 3000);
-  setInterval(fetchNowPlaying, 5000);
-  setInterval(fetchHubProfile, 15000);
-  setInterval(fetchVpnStatus, 10000);
-  setInterval(fetchChannels, 30000);
-  setInterval(loadSettings, 30000);
-  setInterval(refreshLogs, 30000);
+
+  // Coordinated poll scheduler: staggers the periodic fetches with jitter so
+  // they don't all fire at once (request bursts), and skips a poll if the
+  // previous one is still in flight.
+  var pollBusy = {};
+  var pollDefs = [
+    { fn: fetchStatus, interval: 3000 },
+    { fn: fetchNowPlaying, interval: 5000 },
+    { fn: fetchVpnStatus, interval: 10000 },
+    { fn: fetchHubProfile, interval: 15000 },
+    { fn: fetchChannels, interval: 30000 },
+    { fn: loadSettings, interval: 30000 },
+    { fn: refreshLogs, interval: 30000 },
+  ];
+  function schedulePolls() {
+    pollDefs.forEach(function (pd) {
+      setTimeout(function tick() {
+        if (!pollBusy[pd.fn.name] && document.visibilityState !== 'hidden') {
+          pollBusy[pd.fn.name] = true;
+          pd.fn().finally(function () { pollBusy[pd.fn.name] = false; });
+        }
+        setTimeout(tick, pd.interval + Math.floor(Math.random() * 1000));
+      }, pd.interval + Math.floor(Math.random() * 1000));
+    });
+  }
+  schedulePolls();
 
   function fetchChannels() {
     fetchWithRetry(BASE + '/settings', { cache: 'no-store' })
