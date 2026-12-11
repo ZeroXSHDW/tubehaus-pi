@@ -76,6 +76,13 @@ class KioskSessionFiles(unittest.TestCase):
         self.assertIn("/proc/asound/cards", script)
         self.assertIsNone(re.search(r"^    card 1$", script, re.M))
 
+    def test_backup_kiosk_uses_real_paths_and_volume(self):
+        script = _read("deploy/config/backup-kiosk.sh")
+        self.assertIn('tubehaus/.env', script)
+        self.assertIn('tubehaus_tubehaus-data', script)
+        self.assertNotIn('tubehaus_data:', script)
+        self.assertIn('tubehaus-cec-tweaks/user-config/preferences.env', script)
+
 
 if __name__ == "__main__":
     unittest.main()
