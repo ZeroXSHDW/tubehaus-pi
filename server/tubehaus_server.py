@@ -8180,13 +8180,17 @@ def admin_stats():
 
 def health():
     now = time.time()
+    cbs = {}
+    for k, st in _CB.items():
+        cbs[k] = {"fails": st.get("fails", 0), "open": bool(st.get("open_until", 0) > now),
+                  "retry_in": max(0, st.get("open_until", 0) - now)}
     return {"ok": True, "warp_proxy": bool(YT_PROXY), "warp_rotate": WARP_ROTATE,
             "warp_rotations_30min": len([t for t in rot_hist if now - t < 1800]),
             "live_captions": bool(LIVECC_ENGINES), "live_caption_engines": list(LIVECC_ENGINES), "public": PUBLIC_MODE,
             "max_height": MAX_HEIGHT or None, "viewers": len([1 for t in list(viewers.values()) if now - t < 180]),
             "max_viewers": MAX_VIEWERS or None, "accounts": ACCOUNTS, "name": NAME or None, "links": LINKS,
             "sso": OIDC_NAME if OIDC else None, "app_sign_in": ACCOUNTS, "guests": GUESTS, "keep_on_server": not PUBLIC_MODE, "version": VERSION,
-            "setup": setup["needed"]}
+            "setup": setup["needed"], "circuits": cbs}
 
 
 viewers, rate, load_lk = {}, {}, threading.Lock()   # ip -> last seen / (tokens, time)

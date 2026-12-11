@@ -2689,6 +2689,16 @@ class CircuitBreaker(unittest.TestCase):
         self.assertEqual(ts._cb_key("/api/v1/search"), "search")
         self.assertEqual(ts._cb_key("/api/v1/channels/UCx"), "channels")
 
+    def test_health_exposes_circuit_state(self):
+        h = ts.health()
+        self.assertEqual(h["circuits"], {})
+        for _ in range(ts._CB_MAX_FAILS):
+            ts._cb_record("videos", False)
+        c = ts.health()["circuits"]["videos"]
+        self.assertEqual(c["fails"], ts._CB_MAX_FAILS)
+        self.assertTrue(c["open"])
+        self.assertGreater(c["retry_in"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

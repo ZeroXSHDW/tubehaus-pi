@@ -118,7 +118,7 @@ get_channel_id() {
         return
     fi
     if [ -f "$PREFS_ENV" ]; then
-        grep '^CHANNEL_IDS=' "$PREFS_ENV" 2>/dev/null | cut -d= -f2 | tr -d "'\"" | cut -d, -f1
+        grep '^CHANNEL_IDS=' "$PREFS_ENV" 2>/dev/null | cut -d= -f2 | tr -d "'\"" | cut -d, -f1 || true
     else
         echo "UCtqJjb-miZrlCYrQq4iXfgQ"
     fi
@@ -135,7 +135,7 @@ load_pi_detect() {
     if [ -f "$PI_DETECT_SCRIPT" ]; then
         # shellcheck source=/dev/null
         . "$PI_DETECT_SCRIPT"
-        log "Pi detected: $PI_MODEL (family=$PI_FAMILY, mem=${PI_MEM}MB)"
+        log "Pi detected: ${PI_MODEL:-unknown} (family=${PI_FAMILY:-unknown}, mem=${PI_MEM:-0}MB)"
     fi
 }
 
@@ -144,7 +144,7 @@ find_default_pcm_card() {
     if [ -n "$CACHED_ALSA_CARD" ]; then
         local cached_status="/proc/asound/card${CACHED_ALSA_CARD}/pcm0p/sub0/status"
         if [ -f "$cached_status" ]; then
-            state=$(grep -o "^state: [A-Z]*" "$cached_status" 2>/dev/null)
+            state=$(grep -o "^state: [A-Z]*" "$cached_status" 2>/dev/null || true)
             if [ "$state" = "state: RUNNING" ] || [ -n "$state" ]; then
                 echo "$cached_status"
                 return 0
@@ -153,7 +153,7 @@ find_default_pcm_card() {
     fi
     for card in /proc/asound/card*/pcm0p/sub0/status; do
         [ -f "$card" ] || continue
-        state=$(grep -o "^state: [A-Z]*" "$card" 2>/dev/null)
+        state=$(grep -o "^state: [A-Z]*" "$card" 2>/dev/null || true)
         if [ "$state" = "state: RUNNING" ]; then
             CACHED_ALSA_CARD="${card#/proc/asound/card}"
             CACHED_ALSA_CARD="${CACHED_ALSA_CARD%%/*}"
@@ -165,7 +165,7 @@ find_default_pcm_card() {
     for card in /proc/asound/card*/pcm*[0-9]p/sub*/status; do
         [ -f "$card" ] || continue
         case "$card" in */pcm0p/sub0/status) continue ;; esac
-        state=$(grep -o "^state: [A-Z]*" "$card" 2>/dev/null)
+        state=$(grep -o "^state: [A-Z]*" "$card" 2>/dev/null || true)
         if [ "$state" = "state: RUNNING" ]; then
             local cnum="${card#/proc/asound/card}"
             CACHED_ALSA_CARD="${cnum%%/*}"
@@ -191,7 +191,7 @@ setup_audio() {
     card="${card%%/*}"
     # Try multiple mixer controls
     for ctrl in 'PCM' 'Speaker' 'HDMI' 'Master' 'Playback' 'Digital'; do
-        amixer -c "$card" sset "$ctrl" 100% unmute 2>/dev/null && break
+        amixer -c "$card" sset "$ctrl" 100% unmute 2>/dev/null && break || true
     done
     amixer -c "$card" cset numid=1 100% 2>/dev/null || true
     amixer -c "$card" cset numid=2 100% 2>/dev/null || true
@@ -238,9 +238,9 @@ check_thermal() {
 
 check_chromium_memory() {
     local pid rss_mb
-    pid=$(pgrep -f "chromium.*kiosk" | head -1)
+    pid=$(pgrep -f "chromium.*kiosk" | head -1 || true)
     [ -z "$pid" ] && return 0
-    rss_mb=$(awk '/VmRSS/ {print int($2/1024)}' "/proc/$pid/status" 2>/dev/null)
+    rss_mb=$(awk '/VmRSS/ {print int($2/1024)}' "/proc/$pid/status" 2>/dev/null || true)
     [ -z "$rss_mb" ] && return 0
     if [ "$rss_mb" -ge "$CHROMIUM_MEM_CRITICAL_MB" ]; then
         log "CHROMIUM MEMORY CRITICAL: ${rss_mb}MB (threshold ${CHROMIUM_MEM_CRITICAL_MB}MB)"
@@ -287,7 +287,7 @@ check_audio_playing() {
     local pcm st
     for pcm in /proc/asound/card*/pcm*/sub*/status; do
         [ -f "$pcm" ] || continue
-        st=$(grep -o "^state: [A-Z]*" "$pcm" 2>/dev/null)
+        st=$(grep -o "^state: [A-Z]*" "$pcm" 2>/dev/null || true)
         [ "$st" = "state: RUNNING" ] && return 0
     done
     return 1
@@ -296,9 +296,9 @@ check_audio_playing() {
 check_chromium_unresponsive() {
     local pid state now
     now=$(date +%s)
-    pid=$(pgrep -f "chromium.*kiosk" | head -1)
+    pid=$(pgrep -f "chromium.*kiosk" | head -1 || true)
     [ -z "$pid" ] && { chromium_frozen_since=0; return 0; }
-    state=$(awk '{print $3}' "/proc/$pid/stat" 2>/dev/null)
+    state=$(awk '{print $3}' "/proc/$pid/stat" 2>/dev/null || true)
     if [ "$state" = "D" ]; then
         if [ "$chromium_frozen_since" -eq 0 ]; then
             chromium_frozen_since=$now
@@ -475,9 +475,9 @@ restart_cec_bridge() {
 restart_session() {
     log "RESTARTING kiosk session..."
     log_json "session_restart" "{}"
-    pkill -f "chromium.*kiosk" 2>/dev/null
-    pkill -f "X.*:0" 2>/dev/null
-    pkill -f "openbox" 2>/dev/null
+    pkill -f "chromium.*kiosk" 2>/dev/null || true
+    pkill -f "X.*:0" 2>/dev/null || true
+    pkill -f "openbox" 2>/dev/null || true
     sleep 2
     CACHED_ALSA_CARD=""
     start_kiosk
@@ -491,9 +491,9 @@ start_kiosk() {
     export DISPLAY=:0
     export XAUTHORITY=/home/user/.Xauthority
 
-    pkill -f "X.*:0" 2>/dev/null
-    pkill -f "chromium.*kiosk" 2>/dev/null
-    pkill -f "openbox" 2>/dev/null
+    pkill -f "X.*:0" 2>/dev/null || true
+    pkill -f "chromium.*kiosk" 2>/dev/null || true
+    pkill -f "openbox" 2>/dev/null || true
     sleep 2
 
     # Source Pi detection
@@ -648,19 +648,19 @@ while true; do
 
     # Thermal check
     if [ $((now - last_thermal_check)) -ge 30 ]; then
-        check_thermal
+        check_thermal || true
         last_thermal_check=$now
     fi
 
     # Memory check
     if [ $((now - last_memory_check)) -ge 60 ]; then
-        check_chromium_memory
+        check_chromium_memory || true
         last_memory_check=$now
     fi
 
     # Disk check
     if [ $((now - last_disk_check)) -ge 300 ]; then
-        check_disk_space
+        check_disk_space || true
         last_disk_check=$now
     fi
 
@@ -681,7 +681,7 @@ while true; do
     fi
 
     # Chromium frozen check
-    check_chromium_unresponsive
+    check_chromium_unresponsive || true
 
     # Periodic TubeHaus check & audio re-apply only on failure
     if [ $((now - last_check)) -ge 30 ]; then

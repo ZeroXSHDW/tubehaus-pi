@@ -4,7 +4,7 @@
 # so the same xinitrc / watchdog works on Pi 4, Pi 5, Zero 2 W, etc.
 # Outputs shell-evaluable variables: PI_MODEL, PI_FAMILY, HDMI_OUTPUT, ALSA_CARD, PI_MEM
 
-log() { echo "[pi-detect] $*"; }
+pi_detect_log() { echo "[pi-detect] $*"; }
 
 # 1. Read the Pi model from the device tree
 PI_MODEL=$(cat /proc/device-tree/model 2>/dev/null | tr -d '\0' || echo "Unknown")
@@ -40,7 +40,7 @@ export PI_MEM
 HDMI_OUTPUT=""
 if command -v xrandr >/dev/null 2>&1; then
     # Prefer a connected output; fall back to the first connected HDMI/DP port
-    HDMI_OUTPUT=$(xrandr --query 2>/dev/null | grep " connected" | head -1 | awk '{print $1}')
+    HDMI_OUTPUT=$(xrandr --query 2>/dev/null | grep " connected" | head -1 | awk '{print $1}' || true)
     if [ -z "$HDMI_OUTPUT" ]; then
         # Fall back to common names
         for name in HDMI-1 HDMI-A-1 HDMI-A-2 DP-1 DVI-1; do
@@ -68,7 +68,7 @@ done
 if [ -z "$ALSA_CARD" ]; then
     for card in /proc/asound/card*/pcm0p/sub0/status; do
         [ -f "$card" ] || continue
-        state=$(grep "^state:" "$card" 2>/dev/null | head -1)
+        state=$(grep "^state:" "$card" 2>/dev/null | head -1 || true)
         if [ -n "$state" ] && [ "$state" != "state: CLOSED" ]; then
             ALSA_CARD="${card#/proc/asound/card}"
             ALSA_CARD="${ALSA_CARD%%/*}"
@@ -96,5 +96,5 @@ if [ -f /proc/device-tree/memory ] && command -v vcgencmd >/dev/null 2>&1; then
 fi
 export PI_GPU_MEM
 
-log "Pi model: $PI_MODEL (family=$PI_FAMILY, mem=${PI_MEM}MB, gpu_mem=${PI_GPU_MEM}MB)"
-log "HDMI output: $HDMI_OUTPUT, ALSA card: $ALSA_CARD"
+pi_detect_log "Pi model: $PI_MODEL (family=$PI_FAMILY, mem=${PI_MEM}MB, gpu_mem=${PI_GPU_MEM}MB)"
+pi_detect_log "HDMI output: $HDMI_OUTPUT, ALSA card: $ALSA_CARD"
