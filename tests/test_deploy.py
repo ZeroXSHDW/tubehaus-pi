@@ -83,6 +83,13 @@ class KioskSessionFiles(unittest.TestCase):
         self.assertNotIn('tubehaus_data:', script)
         self.assertIn('tubehaus-cec-tweaks/user-config/preferences.env', script)
 
+    def test_cec_discover_keeps_loop_in_current_shell(self):
+        script = _read("deploy/config/cec-discover-keymap.sh")
+        # a pipeline `| while ...` runs the loop in a subshell, silently
+        # losing SEEN/UNMAPPED updates before the summary prints
+        self.assertIn("< <(timeout", script)
+        self.assertNotIn("| while IFS= read", script)
+
 
 if __name__ == "__main__":
     unittest.main()

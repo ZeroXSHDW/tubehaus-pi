@@ -76,8 +76,9 @@ KNOWN_MAP["0x07"]="info"
 declare -A SEEN
 UNMAPPED=""
 
-# Run cec-client in background, capture output, kill after DURATION
-timeout "$DURATION" cec-client -s -t a -o "$CEC_NAME" </dev/null 2>/dev/null | while IFS= read -r line; do
+# Run cec-client, capture output, kill after DURATION. Process substitution
+# (not a pipeline) so SEEN/UNMAPPED updates survive in the current shell.
+while IFS= read -r line; do
     if echo "$line" | grep -q "TRAFFIC"; then
         payload=$(echo "$line" | sed 's/.*>> *//')
         parts=($(echo "$payload" | tr ':' ' '))
@@ -85,6 +86,7 @@ timeout "$DURATION" cec-client -s -t a -o "$CEC_NAME" </dev/null 2>/dev/null | w
             addr="${parts[0]}"
             opcode="${parts[1]}"
             operand="${parts[2]}"
+            case "$addr$opcode$operand" in *[!0-9a-fA-F]*) continue ;; esac
             dest=$(( 16#${addr: -1} ))
             # Only show messages to audio system (5) or broadcast (15/0xf)
             if [ "$dest" -eq 5 ] || [ "$dest" -eq 15 ]; then
@@ -107,7 +109,7 @@ timeout "$DURATION" cec-client -s -t a -o "$CEC_NAME" </dev/null 2>/dev/null | w
             fi
         fi
     fi
-done
+done < <(timeout "$DURATION" cec-client -s -t a -o "$CEC_NAME" </dev/null 2>/dev/null)
 
 echo ""
 log "Discovery complete."
