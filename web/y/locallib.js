@@ -153,7 +153,7 @@ export function libMerge(p) {
     d[lst] = [...d[lst], ...(p[lst] || []).filter((m) => !ids.has(m.id))].slice(0, 5000);
   }
   d.dislikes = [...new Set([...d.dislikes, ...(p.dislikes || [])])];
-  for (const [k, v] of Object.entries(p.pos || {})) if (!d.pos[k] || d.pos[k][2] < v[2]) d.pos[k] = v;
+  for (const [k, v] of Object.entries(p.pos || {})) if (Array.isArray(v) && (!d.pos[k] || d.pos[k][2] < v[2])) d.pos[k] = v;
   for (const g of cleanGroups(p.groups)) {
     const old = d.groups.find((x) => x.name === g.name);
     if (old) old.channels = [...new Set([...old.channels, ...g.channels])];

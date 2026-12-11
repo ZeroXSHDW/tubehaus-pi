@@ -56,6 +56,7 @@ async function scan() {
         memo.set(src, out);
         for (const el of need.get(src)) if (el.isConnected && el.textContent.trim() === src) put(el, src, out);
       });
+      if (memo.size > 5000) for (const k of memo.keys()) { if (memo.size <= 2500) break; memo.delete(k); }
     }
   } finally {
     busy = false;

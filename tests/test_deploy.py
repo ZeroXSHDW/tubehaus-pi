@@ -91,5 +91,24 @@ class KioskSessionFiles(unittest.TestCase):
         self.assertNotIn("| while IFS= read", script)
 
 
+class WebFrontendGuards(unittest.TestCase):
+    def test_party_poll_ignores_stale_room_responses(self):
+        src = _read("web/y/party.js")
+        # leaving/rejoining bumps the generation; a long-poll that was in
+        # flight for the old room must not apply its response to the new one
+        self.assertIn("P.gen++", src)
+        self.assertIn("gen !== P.gen", src)
+        self.assertIn("if (P.code && gen !== P.gen) poll();", src)
+
+    def test_titletr_memo_is_bounded(self):
+        src = _read("web/y/titletr.js")
+        self.assertIn("memo.size > 5000", src)
+        self.assertIn("memo.delete(k)", src)
+
+    def test_locallib_merge_guards_pos_entries(self):
+        src = _read("web/y/locallib.js")
+        self.assertIn("Array.isArray(v) && (!d.pos[k]", src)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -6,7 +6,7 @@ import { player, navigate, popup, mi } from "./core.js";
 import { watchState as W } from "./watch.js";
 import { $t } from "./i18n.js";
 
-const P = { code: "", me: "", seq: 0, state: null, members: [], chat: [], box: null, polling: false, applying: 0, skew: 0, bound: false, reactAt: 0 };
+const P = { code: "", me: "", seq: 0, state: null, members: [], chat: [], box: null, polling: false, applying: 0, skew: 0, bound: false, reactAt: 0, gen: 0 };
 const REACTS = ["❤️", "😂", "😮", "👏", "🔥"];
 const saved = () => { try { return JSON.parse(sessionStorage.getItem("party") || "null"); } catch { return null; } };
 const keep = () => { try { sessionStorage.setItem("party", JSON.stringify(P.code ? { code: P.code, me: P.me } : null)); } catch { } };
@@ -50,7 +50,7 @@ async function join(code) {
     const d = await api("/api/p/yt/party/join", { method: "POST", body: { code, name: await myName(), me: old && old.code === code ? old.me : "" } });
     took(d);
     follow();
-  } catch (e) { toast(e.message); P.code = ""; keep(); }
+  } catch (e) { toast(e.message); P.code = ""; P.gen++; keep(); }
 }
 
 /** just came in (or opened the room's video): follow the room, not the player's own autoplay or resume point,
@@ -62,6 +62,7 @@ function follow() {
 }
 
 function took(d) {
+  P.gen++;
   P.code = d.code; P.me = d.me; P.seq = d.seq; P.state = d.state; P.members = d.members; P.chat = d.chat;
   if (d.now) P.skew = d.now - Date.now() / 1000;
   P.reactAt = d.now || Date.now() / 1000;
@@ -73,7 +74,7 @@ function took(d) {
 
 async function leave() {
   const code = P.code, me = P.me;
-  P.code = ""; P.me = ""; keep();
+  P.code = ""; P.me = ""; P.gen++; keep();
   P.box?.remove(); P.box = null;
   try { await api("/api/p/yt/party/update", { method: "POST", body: { code, me, leave: true }, quiet: true }); } catch { }
   toast($t("같이 보기에서 나왔어요"));
@@ -87,10 +88,11 @@ function copyLink() {
 async function poll() {
   if (P.polling) return;
   P.polling = true;
-  while (P.code) {
+  const gen = P.gen;
+  while (P.code && gen === P.gen) {
     try {
       const d = await api(`/api/p/yt/party/wait?code=${P.code}&me=${P.me}&since=${P.seq}`, { quiet: true });
-      if (!P.code) break;
+      if (!P.code || gen !== P.gen) break;
       if (d.now) P.skew = d.now - Date.now() / 1000;
       const moved = d.state && (!P.state || d.state.at !== P.state.at);
       P.seq = d.seq; P.members = d.members; P.chat = d.chat;
@@ -98,11 +100,13 @@ async function poll() {
       if (moved) { P.state = d.state; if (d.state.from !== P.me) apply(d.state); }
       paint();
     } catch (e) {
-      if (e.status === 404) { P.code = ""; keep(); P.box?.remove(); P.box = null; toast($t("같이 보기 방이 닫혔어요")); break; }
+      if (gen !== P.gen) break;
+      if (e.status === 404) { P.code = ""; P.gen++; keep(); P.box?.remove(); P.box = null; toast($t("같이 보기 방이 닫혔어요")); break; }
       await new Promise((ok) => setTimeout(ok, 3000));
     }
   }
   P.polling = false;
+  if (P.code && gen !== P.gen) poll();
 }
 
 /** someone else moved: the same video, the same moment, playing or paused as they have it */
