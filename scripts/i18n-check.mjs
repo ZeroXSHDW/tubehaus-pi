@@ -20,7 +20,7 @@ const warn = (msg) => { problems++; console.log((process.env.GITHUB_ACTIONS ? ":
 const used = new Set();
 for (const f of readdirSync(join(root, "web/y")).filter((f) => /\.(js|html)$/.test(f))) {
   const src = readFileSync(join(root, "web/y", f), "utf8");
-  for (const m of src.matchAll(/\$t\(\s*"((?:[^"\\]|\\.)*)"/g)) used.add(JSON.parse(`"${m[1]}"`));
+  for (const m of src.matchAll(/\$t\(\s*"((?:[^"\\]|\\.)*)"/g)) { try { used.add(JSON.parse(`"${m[1]}"`)); } catch { used.add(m[1]); } }
   for (const m of src.matchAll(/\$t\(\s*'((?:[^'\\]|\\.)*)'/g)) used.add(m[1].replace(/\\'/g, "'"));
 }
 const missingEn = [...used].filter((k) => !enKeys.has(k));

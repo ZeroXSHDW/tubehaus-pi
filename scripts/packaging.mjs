@@ -23,11 +23,14 @@ const sums = process.argv[3] ? fs.readFileSync(process.argv[3], "utf8") : await 
 const sha = {};
 for (const l of sums.split("\n")) { const m = l.trim().match(/^([0-9a-f]{64})\s+\*?(\S+)$/); if (m) sha[m[2]] = m[1]; }
 const need = (name) => { if (!sha[name]) throw new Error("no checksum for " + name); return sha[name]; };
+// validate every checksum before writing anything, so a bad sums file
+// cannot leave half-updated manifests behind
 const f = {
   macArm: `TubeHaus-${v}-mac-arm64.dmg`, macX64: `TubeHaus-${v}-mac-x64.dmg`,
   winZip: `TubeHaus-${v}-win-x64-portable.zip`, winArm: `TubeHaus-${v}-win-arm64-portable.zip`, msi: `TubeHaus-${v}.msi`,
   deb: `TubeHaus-${v}-linux-amd64.deb`, debArm: `TubeHaus-${v}-linux-arm64.deb`,
 };
+[f.macArm, f.macX64, f.winZip, f.winArm, f.msi, f.deb, f.debArm].forEach(need);
 function write(rel, text) {
   const p = path.join(root, rel);
   fs.mkdirSync(path.dirname(p), { recursive: true });
