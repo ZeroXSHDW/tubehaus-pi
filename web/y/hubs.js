@@ -76,7 +76,7 @@ export async function hubs(page, m, alive) {
     }
     if (b.dataset.refresh) { load(true); return; }
     if (b.dataset.kiosk) {
-      localStorage.setItem("th_hub_profile", `${key}:${mode}`);
+      try { localStorage.setItem("th_hub_profile", `${key}:${mode}`); } catch { /* storage unavailable */ }
       api("/api/p/yt/hub/profile", { method: "POST", body: { profile: `${key}:${mode}` }, quiet: true }).catch(() => {});
       document.dispatchEvent(new CustomEvent("th-hub-profile"));   // kiosk extension switches without a reload
       b.classList.add("on"); b.setAttribute("aria-pressed", "true");

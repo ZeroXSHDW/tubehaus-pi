@@ -139,33 +139,53 @@ export async function api(path, { method = "GET", body, ttl = 0, signal, quiet =
     if (c && Date.now() - c.t < ttl) return c.v;
     if (inflight.has(key)) return inflight.get(key);
   }
-  const p = (async () => {
-    const r = await fetch(path, {
-      method, signal, credentials: "same-origin",
-      headers: body ? { "Content-Type": "application/json" } : undefined,
-      body: body ? JSON.stringify(body) : undefined,
-    });
-    if (r.status === 401 && !quiet) { toGate(); throw new HttpError(401, $t("로그인이 필요해요")); }
-    let d = null;
-    try { d = await r.json(); } catch { }
-    if (!r.ok) throw new HttpError(r.status, d && d.error ? $tMsg(d.error) : $t("서버 오류 ") + r.status);
-    if (method === "GET" && ttl) {
-      // kept answers expire, and at most 200 stay: every video the mouse rests on is fetched early
-      // (a full video answer is large), so an open tab used to grow until the computer ran out of memory
-      const now = Date.now();
-      cache.delete(key);
-      cache.set(key, { t: now, ttl, v: d });
-      if (cache.size > 200) {
-        for (const [k, c] of cache) { if (now - c.t >= c.ttl) cache.delete(k); }
-        while (cache.size > 200) cache.delete(cache.keys().next().value);
+  const maxRetries = 3;
+  const baseDelay = 500;
+  const run = async (attempt) => {
+    try {
+      const r = await fetch(path, {
+        method, signal, credentials: "same-origin",
+        headers: body ? { "Content-Type": "application/json" } : undefined,
+        body: body ? JSON.stringify(body) : undefined,
+      });
+      if (r.status === 401 && !quiet) { toGate(); throw new HttpError(401, $t("로그인이 필요해요")); }
+      let d = null;
+      try { d = await r.json(); } catch { }
+      if (!r.ok) {
+        if (attempt < maxRetries && method === "GET" && r.status >= 500) {
+          const delay = baseDelay * Math.pow(2, attempt) + Math.floor(Math.random() * 300);
+          await new Promise(resolve => setTimeout(resolve, delay));
+          return run(attempt + 1);
+        }
+        throw new HttpError(r.status, d && d.error ? $tMsg(d.error) : $t("서버 오류 ") + r.status);
       }
+      if (method === "GET" && ttl) {
+        // kept answers expire, and at most 200 stay: every video the mouse rests on is fetched early
+        // (a full video answer is large), so an open tab used to grow until the computer ran out of memory
+        const now = Date.now();
+        cache.delete(key);
+        cache.set(key, { t: now, ttl, v: d });
+        if (cache.size > 200) {
+          for (const [k, c] of cache) { if (now - c.t >= c.ttl) cache.delete(k); }
+          while (cache.size > 200) cache.delete(cache.keys().next().value);
+        }
+      }
+      return d;
+    } catch (e) {
+      if (attempt < maxRetries && method === "GET" && !(e instanceof HttpError)) {
+        // network error: retry with backoff
+        const delay = baseDelay * Math.pow(2, attempt) + Math.floor(Math.random() * 300);
+        await new Promise(resolve => setTimeout(resolve, delay));
+        return run(attempt + 1);
+      }
+      throw e;
     }
-    return d;
-  })();
+  };
+  const p = run(0);
   if (method === "GET" && ttl) {
     inflight.set(key, p);
     const done = () => inflight.delete(key);
-    p.then(done, done);   // (p.finally() would make a second promise nobody catches: an "Uncaught" error per failed request)
+    p.then(done, done);
   }
   return p;
 }
