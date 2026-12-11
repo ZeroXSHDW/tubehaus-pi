@@ -1079,6 +1079,8 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self.send_response(404)
             self.end_headers()
+        except (BrokenPipeError, ConnectionResetError):
+            log("do_POST client disconnected")
         except Exception as e:
             import traceback
             log("do_POST error: %s" % e)
@@ -1107,6 +1109,8 @@ def serve():
             while not stop.is_set():
                 try:
                     server.handle_request()
+                except (BrokenPipeError, ConnectionResetError):
+                    log("cec bridge client disconnected")
                 except Exception as e:
                     import traceback
                     log("cec bridge request error: %s" % e)
@@ -1448,13 +1452,17 @@ if __name__ == "__main__":
             os.environ["CEC_ADAPTER"] = cand
             break
     
+    # Always start the listener: it rescans for the adapter every 30s, so a
+    # device that appears after boot (driver load, HDMI hotplug) is picked up
+    # without a bridge restart. Auto-standby only fires after real CEC
+    # activity, so it is safe to run even without hardware.
+    threading.Thread(target=listen, daemon=True).start()
+    threading.Thread(target=auto_standby_watchdog, daemon=True).start()
     if adapter_found:
-        threading.Thread(target=listen, daemon=True).start()
-        threading.Thread(target=auto_standby_watchdog, daemon=True).start()
         if AUTO_STANDBY_MIN > 0:
             log("auto-standby enabled: %d min idle (env; overridable via /settings)" % AUTO_STANDBY_MIN)
     else:
-        log("No CEC adapter found, running HTTP API only (no CEC hardware control or auto-standby)")
+        log("No CEC adapter found yet; HTTP API running, CEC listener rescanning every 30s")
     
     serve()
     stop.set()
