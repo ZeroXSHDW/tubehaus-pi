@@ -56,6 +56,12 @@ class InstallKiosk(unittest.TestCase):
 
 
 class KioskSessionFiles(unittest.TestCase):
+    def test_compose_vars_documented_in_env_example(self):
+        compose = _read("docker-compose.yml")
+        example = _read(".env.example")
+        example_keys = set(re.findall(r"^#?\s*([A-Z_][A-Z0-9_]*)=", example, re.M))
+        for var in sorted(set(re.findall(r"\$\{([A-Z_][A-Z0-9_]*)", compose))):
+            self.assertIn(var, example_keys)
     def test_xinitrc_uses_home_not_hardcoded_user(self):
         self.assertNotIn("/home/user/", _read("deploy/config/xinitrc"))
 
