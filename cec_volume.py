@@ -981,8 +981,8 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     subprocess.run(["pkill", "-f", "chromium.*kiosk"], capture_output=True, timeout=5)
                     subprocess.run(["pkill", "-f", "X.*:0"], capture_output=True, timeout=5)
-                except Exception:
-                    pass
+                except Exception as e:
+                    log("restart_kiosk failed: %s" % e)
                 self.send_response(204)
                 self._cors()
                 self.end_headers()
@@ -992,14 +992,17 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     # Requires sudoers: user ALL=(ALL) NOPASSWD: /sbin/poweroff
                     subprocess.run(["sudo", "/sbin/poweroff"], capture_output=True, timeout=5)
-                except Exception:
-                    pass
+                except Exception as e:
+                    log("shutdown_pi failed: %s" % e)
                 self.send_response(204)
                 self._cors()
                 self.end_headers()
                 return
             if path == "/input/switch":
-                switch_input_to_pi()
+                try:
+                    switch_input_to_pi()
+                except Exception as e:
+                    log("switch_input_to_pi failed: %s" % e)
                 self.send_response(204)
                 self._cors()
                 self.end_headers()
