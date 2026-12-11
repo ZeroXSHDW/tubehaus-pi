@@ -6859,7 +6859,13 @@ def _saved_index():
 
 
 def saved_size():
-    return sum(int(v.get("size") or 0) for v in _saved_index().values())
+    total = 0
+    for v in _saved_index().values():
+        try:
+            total += int(v.get("size") or 0)
+        except (AttributeError, TypeError, ValueError):
+            pass        # a junk entry in a hand-edited index must not break the stats
+    return total
 
 
 def saved_add(vid, path, ext, meta):
@@ -7066,7 +7072,7 @@ h1 { font-size: 1rem; margin: 0 0 12px; color: #fff; }
 <div class="row"><button class="btn danger" onclick="send({type:'power_off'})">Power Off</button></div>
 <div class="log" id="log"></div>
 <script>
-var did = esc("%s"), seq = 0;
+var did = "%s", seq = 0;
 function log(m){ var el=document.getElementById('log'); var d=document.createElement('div');
  d.textContent=new Date().toLocaleTimeString()+' '+m; el.appendChild(d); el.scrollTop=el.scrollHeight; }
 function send(cmd){ fetch('/yt/cast/send',{method:'POST',headers:{'Content-Type':'application/json'},

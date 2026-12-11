@@ -2910,5 +2910,55 @@ class FeedFor(unittest.TestCase):
         self.assertFalse(out["updating"])
 
 
+class SavedSize(unittest.TestCase):
+    def setUp(self):
+        self.path = os.path.join(ts.STATE, "saved", "index.json")
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        self.old = open(self.path, "rb").read() if os.path.exists(self.path) else None
+
+    def tearDown(self):
+        if self.old is None:
+            if os.path.exists(self.path):
+                os.remove(self.path)
+        else:
+            open(self.path, "wb").write(self.old)
+
+    def test_sums_sizes_and_tolerates_junk_entries(self):
+        json.dump({"a": {"size": 100}, "b": "junk", "c": {"size": "abc"}, "d": {"size": 50}, "e": [1, 2]},
+                  open(self.path, "w"))
+        self.assertEqual(ts.saved_size(), 150)
+
+    def test_missing_index_is_zero(self):
+        if os.path.exists(self.path):
+            os.remove(self.path)
+        self.assertEqual(ts.saved_size(), 0)
+
+
+class LyricsParsing(unittest.TestCase):
+    def test_lrc_timestamps_multi_stamps_and_metadata(self):
+        text = "[ti:Title]\n[00:12.34]hello world\n[01:02.5][01:03]two stamps\nno stamps\n[00:00.00]start\n[offset:120]"
+        self.assertEqual(ts.lyrics_lrc(text),
+                         [[0, "start"], [12340, "hello world"], [62500, "two stamps"], [63000, "two stamps"]])
+
+    def test_queries_combine_title_and_artist_and_dedupe(self):
+        self.assertEqual(ts.lyrics_queries("Artist - Song Title (Official Music Video)", "ArtistVEVO"),
+                         ["Song Title Artist", "Song Title"])
+        self.assertEqual(ts.lyrics_queries("Just A Title", ""), ["Just A Title"])
+        self.assertEqual(ts.lyrics_queries("", ""), [])
+
+
+class CastControlPage(unittest.TestCase):
+    def test_page_escapes_name_and_has_all_commands(self):
+        page = ts.cast_control_page("abc12345", '<b>TV</b> & "x"')
+        self.assertNotIn("<b>TV</b>", page)
+        self.assertIn("&lt;b&gt;TV&lt;/b&gt;", page)
+        self.assertIn('var did = "abc12345"', page)
+        self.assertNotIn('esc("', page)      # the Python esc() must not leak into the page's JavaScript
+        for cmd in ("toggle", "pause", "next", "prev", "volume_up", "volume_down", "power_off"):
+            self.assertIn(f"type:'{cmd}'", page)
+        self.assertIn("/yt/cast/wait?id=", page)
+        self.assertIn("/yt/cast/send", page)
+
+
 if __name__ == "__main__":
     unittest.main()
