@@ -16,7 +16,7 @@ Configuration comes from environment variables - see .env.example.
 Python standard library only; ffmpeg, yt-dlp and whisper.cpp are optional.
 """
 import base64, json, os, re, socket, subprocess, threading, time, urllib.request, urllib.parse, urllib.error
-import collections, datetime, secrets
+import collections, datetime, secrets, traceback
 import xml.etree.ElementTree as ET
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -3591,11 +3591,11 @@ _CB_MAX = 300.0
 
 
 def _cb_key(endpoint):
-    parts = endpoint.split("/")
-    # /api/v1/<resource>/... -> <resource>
-    if len(parts) >= 4 and parts[1] == "api":
-        return parts[3]
-    return parts[1] if parts[1] else endpoint
+    parts = [p for p in endpoint.split("/") if p]
+    # /api/v1/<resource>/... -> <resource>; bare names ("videos", "visitor_id") pass through
+    if len(parts) >= 3 and parts[0] == "api":
+        return parts[2]
+    return parts[0] if parts else endpoint
 
 
 def _cb_check(key):
@@ -5464,7 +5464,9 @@ def eng_api_now(path, qs, hl="", gl=""):
     except EngError as e:
         return e.code, {"error": str(e)}
     except Exception as e:
-        log("engine", "%s FAIL %s" % (p[:60], repr(e)[:160]), every=0)
+        _tb = traceback.extract_tb(e.__traceback__)
+        _frames = " | ".join("%s:%d %s" % (f.filename.split("/")[-1], f.lineno, f.name) for f in _tb[-3:])
+        log("engine", "%s FAIL %s [%s]" % (p[:60], repr(e)[:160], _frames), every=0)
         return 500, {"error": "Something went wrong asking YouTube"}
 
 

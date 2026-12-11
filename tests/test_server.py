@@ -2689,6 +2689,12 @@ class CircuitBreaker(unittest.TestCase):
         self.assertEqual(ts._cb_key("/api/v1/search"), "search")
         self.assertEqual(ts._cb_key("/api/v1/channels/UCx"), "channels")
 
+    def test_cb_key_bare_endpoint_names(self):
+        self.assertEqual(ts._cb_key("videos"), "videos")
+        self.assertEqual(ts._cb_key("visitor_id"), "visitor_id")
+        self.assertEqual(ts._cb_key(""), "")
+        self.assertEqual(ts._cb_key("/"), "/")
+
     def test_health_exposes_circuit_state(self):
         h = ts.health()
         self.assertEqual(h["circuits"], {})
