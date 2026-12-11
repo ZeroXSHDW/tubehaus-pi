@@ -51,11 +51,17 @@ function run(cmd, from) {
     if (sameVideo) { player.seek(cmd.t || 0); player.play(); }
     else navigate(url);
     toast(`${$t("📱 {0}에서 보낸 영상을 재생해요", from || $t("다른 기기"))}`);
-    // if autoplay with sound was blocked after the page change, leave it (one OK on the remote starts it)
     setTimeout(() => player.play(), 1500);
-  } else if (cmd.type === "toggle") player.toggle();
+  } else if (cmd.type === "pause") player.video.pause();
+  else if (cmd.type === "toggle") player.toggle();
+  else if (cmd.type === "next") player.seek(Math.min(player.video.duration || player.video.currentTime, player.video.currentTime + 10));
+  else if (cmd.type === "prev") player.seek(Math.max(0, player.video.currentTime - 10));
   else if (cmd.type === "seek") player.seek(cmd.d || 0, true);
   else if (cmd.type === "stop") player.video.pause();
+  else if (cmd.type === "volume_up") { player.video.volume = Math.min(1, (player.video.volume || 0) + 0.1); }
+  else if (cmd.type === "volume_down") { player.video.volume = Math.max(0, (player.video.volume || 0) - 0.1); }
+  else if (cmd.type === "mute") player.video.muted = !player.video.muted;
+  else if (cmd.type === "power_off") player.video.pause();
 }
 
 // ---------------------------------------------------------------- sending side

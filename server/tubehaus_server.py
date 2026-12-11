@@ -6940,7 +6940,7 @@ cast_cond = threading.Condition()
 cast_devs = {}     # device id -> {"name", "tv", "seen"}
 cast_q = []        # [{"seq", "to", "cmd", "from", "at"}]
 cast_state = {"seq": 0}
-CAST_TYPES = ("play", "toggle", "seek", "stop")
+CAST_TYPES = ("play", "pause", "toggle", "next", "prev", "seek", "stop", "volume_up", "volume_down", "mute", "power_off")
 
 
 def _cast_id(v):
