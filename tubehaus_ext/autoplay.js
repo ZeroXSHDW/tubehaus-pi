@@ -560,23 +560,28 @@
   // ============================================================
   function prefetchNext() {
     try {
-      var ni = (qi + 1) % queue.length;
-      var nid = queue[ni] && queue[ni].id;
-      if (!nid || prefetchedIds.indexOf(nid) >= 0) return;
-      
-      // Cleanup old prefetch links
-      while (prefetchedIds.length >= MAX_PREFETCH_LINKS) {
-        var oldId = prefetchedIds.shift();
-        var oldLink = document.querySelector('link[rel="prefetch"][href*="' + oldId + '"]');
-        if (oldLink && oldLink.parentNode) oldLink.parentNode.removeChild(oldLink);
+      var MAX_PREFETCH_AHEAD = 2;   // pre-warm the next 2 videos for smoother transitions
+      var prefetched = 0;
+      for (var step = 1; step <= MAX_PREFETCH_AHEAD; step++) {
+        var ni = (qi + step) % queue.length;
+        var nid = queue[ni] && queue[ni].id;
+        if (!nid || prefetchedIds.indexOf(nid) >= 0) continue;
+        
+        // Cleanup old prefetch links
+        while (prefetchedIds.length >= MAX_PREFETCH_LINKS) {
+          var oldId = prefetchedIds.shift();
+          var oldLink = document.querySelector('link[rel="prefetch"][href*="' + oldId + '"]');
+          if (oldLink && oldLink.parentNode) oldLink.parentNode.removeChild(oldLink);
+        }
+        
+        prefetchedIds.push(nid);
+        var l = document.createElement('link');
+        l.rel = 'prefetch';
+        l.href = '/watch?v=' + nid;
+        l.as = 'document';
+        (document.head || document.documentElement).appendChild(l);
+        prefetched++;
       }
-      
-      prefetchedIds.push(nid);
-      var l = document.createElement('link');
-      l.rel = 'prefetch';
-      l.href = '/watch?v=' + nid;
-      l.as = 'document';
-      (document.head || document.documentElement).appendChild(l);
     } catch (e) {
       log('Prefetch error:', e);
     }
