@@ -82,7 +82,7 @@
   var START_CHANNEL = 0;
   var MAX_AGE = 1 * 60 * 60 * 1000;       // refresh full catalogue every 1 h
   var CHANNEL_ROTATE_VIDEOS = 24;          // auto-switch channel after N videos (larger auto-playlists per popular channel)
-  var CHANNEL_ROTATE_MINUTES = 0;          // auto-switch channel after T minutes (0 = disabled)
+  var CHANNEL_ROTATE_MINUTES = 120;          // auto-switch channel after T minutes (popular channels play at least 2 h)
   var HISTORY_SIZE = 50;                   // recent videos to avoid repeating
   var AUTO_STANDBY_MINUTES = 0;            // auto TV standby after N min of no remote activity (0 = disabled)
   var STALL_THRESHOLD_MS = 6000;           // stall before skipping
@@ -491,14 +491,23 @@
     function finish() {
       fetchInProgress = false;
       retryCount = 0;
-      all = all.filter(function (v) { return v && v.videoId; })
-               .sort(function (a, b) { return views(b) - views(a); });
-      if (all.length) {
-        queue = all.map(function (v) { return { id: v.videoId, views: views(v) }; });
+      all = all.filter(function (v) { return v && v.videoId; });
+      var live = [], notLive = [];
+      for (var i = 0; i < all.length; i++) {
+        var v = all[i];
+        if (v.liveNow) live.push(v);
+        else notLive.push(v);
+      }
+      live.sort(function (a, b) { return views(b) - views(a); });
+      notLive.sort(function (a, b) { return views(b) - views(a); });
+      var ordered = live.concat(notLive);
+      if (ordered.length) {
+        queue = ordered.map(function (v) { return { id: v.videoId, views: views(v), live: !!v.liveNow }; });
         if (qi >= queue.length) qi = 0;
         rebuildSet();
         save();
-        log('Queue loaded: ' + queue.length + ' videos for channel ' + channelId());
+        var nLive = live.length;
+        log('Queue loaded: ' + queue.length + ' videos for channel ' + channelId() + ' (' + nLive + ' live)');
       } else {
         log('No videos found for channel ' + channelId());
       }
@@ -872,6 +881,9 @@
       if (v.error || errEl) { skipNext(); return; }
 
       enforceAudio(v);
+
+      // Rotate channels even during a long live stream (time-based rotation)
+      if (shouldRotateChannel()) { goNextChannel(); return; }
 
       if (v.ended) {
         if (!lastEnded) { lastEnded = true; goNextChannel(); }
