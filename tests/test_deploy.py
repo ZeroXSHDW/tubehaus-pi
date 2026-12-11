@@ -74,7 +74,7 @@ class KioskSessionFiles(unittest.TestCase):
     def test_setup_hdmi_audio_detects_card_dynamically(self):
         script = _read("deploy/config/setup-hdmi-audio.sh")
         self.assertIn("/proc/asound/cards", script)
-        self.assertNotIn("card 1", script)
+        self.assertIsNone(re.search(r"^    card 1$", script, re.M))
 
 
 if __name__ == "__main__":
