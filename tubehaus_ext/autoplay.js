@@ -74,6 +74,8 @@
     'UCPNokRZ9hacjIQ3IQL6HNUQ',   // Zedd (@zedd) — live sets / festival recaps, 6.3M subs
     'UCCrHGOX6Uoj5PndNIoRkoFw',   // Carl Cox (@carlcox) — techno live sets
     'UCa4HoeRdmCZ1JYy_jqLxFRw',   // Andy C (@andycofficial) — drum & bass live sets
+    'UC1l7wYrva1qCH-wgqcHaaRg',   // David Guetta (@davidguetta) — EDM/pop festival sets, 15M+ subs
+    'UCEdvpU2pFRCVqU6yIPyTpMQ',   // Marshmello (@marshmello) — EDM festival live sets, 58M subs
   ];
   var START_CHANNEL = 0;
   var MAX_AGE = 1 * 60 * 60 * 1000;       // refresh full catalogue every 1 h
