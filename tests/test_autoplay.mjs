@@ -66,4 +66,13 @@ assert.ok(root.includes("var cecFailureCount"), "missing CEC failure counter");
 assert.ok(root.includes("var cecLastGoodVol"), "missing CEC last good volume cache");
 assert.ok(root.includes("cecCircuitUntil"), "missing CEC circuit reopen time");
 
+// hub profile server response validated against allowlist (no MITM injection)
+assert.ok(root.includes("['us-rap', 'ru-rap', 'uk-rap', 'edm-live']"), "missing hub key allowlist validation");
+assert.ok(root.includes("['now', 'evergreen', 'live']"), "missing hub mode allowlist validation");
+
+// fetch queue mutex (skip if fetch already in progress)
+assert.ok(root.includes("fetchInProgress || hubFetchInProgress"), "missing fetch mutex check");
+
+// cec_volume.py defaults match autoplay.js settings (checked separately via py test)
+
 console.log("autoplay rotation: ok");

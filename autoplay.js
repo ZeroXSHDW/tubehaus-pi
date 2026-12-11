@@ -158,6 +158,13 @@
       .then(function (d) {
         if (!d) return;
         var prof = (d.profile || '').trim();
+        // validate against the same allowlist readHubProfile uses, so a
+        // compromised server can't inject an arbitrary hub profile
+        var parts = prof.split(':');
+        var valid = parts.length === 2 &&
+          ['us-rap', 'ru-rap', 'uk-rap', 'edm-live'].indexOf(parts[0].trim()) >= 0 &&
+          ['now', 'evergreen', 'live'].indexOf(parts[1].trim()) >= 0;
+        if (!valid) return;
         var cur = '';
         try { cur = (localStorage.getItem('th_hub_profile') || '').trim(); } catch (e) {}
         if (prof === cur) return;
