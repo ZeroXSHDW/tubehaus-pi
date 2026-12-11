@@ -55,5 +55,16 @@ class InstallKiosk(unittest.TestCase):
         self.assertLessEqual(enabled, installed)
 
 
+class KioskSessionFiles(unittest.TestCase):
+    def test_xinitrc_uses_home_not_hardcoded_user(self):
+        self.assertNotIn("/home/user/", _read("deploy/config/xinitrc"))
+
+    def test_logrotate_covers_watchdog_jsonl_without_reload(self):
+        conf = _read("deploy/config/logrotate.conf")
+        self.assertIn("/home/user/kiosk_watchdog.log.jsonl", conf)
+        self.assertNotIn("systemctl reload", conf)
+        self.assertNotIn("kiosk_watchdog.log.old", conf)
+
+
 if __name__ == "__main__":
     unittest.main()

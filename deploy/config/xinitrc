@@ -1,14 +1,14 @@
 #!/bin/sh
 # TubeHaus Pi Kiosk: X11 + openbox + chromium (kiosk, autoplay via TV mode).
 # Recovery: if chromium or X exits, the autologin getty on tty1 respawns this
-# whole session (see /home/user/.bash_profile -> startx).
+# whole session (see ~/.bash_profile -> startx).
 
 # Source Pi detection for model-specific settings (HDMI output, ALSA card, memory)
-PI_DETECT="/home/user/tubehaus/deploy/config/pi-detect.sh"
+PI_DETECT="$HOME/tubehaus/deploy/config/pi-detect.sh"
 [ -f "$PI_DETECT" ] && . "$PI_DETECT"
 
 # Load personal preferences (channel list, theme, quality, etc.)
-PREFS_ENV="/home/user/tubehaus-cec-tweaks/user-config/preferences.env"
+PREFS_ENV="$HOME/tubehaus-cec-tweaks/user-config/preferences.env"
 [ -f "$PREFS_ENV" ] && . "$PREFS_ENV"
 
 # Startup channel: first entry from CHANNEL_IDS, defaulting to DJ ICEK
@@ -178,7 +178,7 @@ exec /usr/lib/chromium/chromium \
     --window-size=1920,1080 \
     --window-position=0,0 \
     --autoplay-policy=no-user-gesture-required \
-    --load-extension=/home/user/tubehaus_ext \
+    --load-extension="$HOME/tubehaus_ext" \
     --password-store=basic \
     --disable-sync \
     --metrics-recording-only \
