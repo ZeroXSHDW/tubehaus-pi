@@ -3582,6 +3582,43 @@ ENG_HL = env("HT_HL", "")                   # YouTube's language for texts ("3 d
 ENG_REGION = env("HT_REGION", "US")         # the default region of searches and topic pages
 ENG_POOL = ThreadPoolExecutor(16, thread_name_prefix="eng")
 HLS_WARM_POOL = ThreadPoolExecutor(4, thread_name_prefix="hls-warm")
+# Circuit breaker for YouTube/Google outbound calls: key -> {"fails": int, "open_until": float}
+_CB = {}
+_CB_MAX_FAILS = 5
+_CB_BASE = 10.0
+_CB_MAX = 300.0
+
+
+def _cb_key(endpoint):
+    parts = endpoint.split("/")
+    # /api/v1/<resource>/... -> <resource>
+    if len(parts) >= 4 and parts[1] == "api":
+        return parts[3]
+    return parts[1] if parts[1] else endpoint
+
+
+def _cb_check(key):
+    """Return (ok, delay). If the circuit is open, ok=False and delay is seconds until retry."""
+    now = time.time()
+    st = _CB.get(key)
+    if st and st.get("open_until", 0) > now:
+        return False, st["open_until"] - now
+    return True, 0
+
+
+def _cb_record(key, success):
+    if success:
+        if key in _CB:
+            del _CB[key]
+        return
+    st = _CB.setdefault(key, {"fails": 0, "open_until": 0})
+    st["fails"] += 1
+    if st["fails"] >= _CB_MAX_FAILS:
+        delay = min(_CB_BASE * (2 ** (st["fails"] - _CB_MAX_FAILS)), _CB_MAX)
+        st["open_until"] = time.time() + delay
+        log("engine", "circuit OPEN for %s (%d fails, %.0fs)" % (key, st["fails"], delay), every=0)
+
+
 ENG_VISITOR = f"{STATE}/visitor.json"
 VIS_UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
 IOS_PRODUCER_UA = "com.google.ios.youtubeproducer/0.147.945 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
@@ -3712,10 +3749,17 @@ def it_call(endpoint, body, client=None, cid=1, ua=BROWSER_UA, hl="en", gl="US",
         headers["X-Goog-Visitor-Id"] = v
     data = json.dumps({"context": {"client": ctx}, **{k: x for k, x in body.items() if x is not None}}).encode()
     path = "/youtubei/v1/%s?prettyPrint=false" % endpoint
+    ck = _cb_key(endpoint)
+    ok, delay = _cb_check(ck)
+    if not ok:
+        log("engine", "circuit open for %s, retrying in %.0fs" % (ck, delay), every=0)
+        time.sleep(min(delay, 30))
+    last_err = None
     for attempt in range(3):
         try:
             status, raw = _it_post(path, data, headers, timeout)
         except (http.client.HTTPException, OSError) as e:
+            last_err = e
             if rot_lock.locked():
                 # WARP is changing its address (a few seconds without a proxy): wait for it, not an error
                 with rot_lock:
@@ -3723,18 +3767,32 @@ def it_call(endpoint, body, client=None, cid=1, ua=BROWSER_UA, hl="en", gl="US",
                 continue
             if attempt < 1:
                 continue
+            _cb_record(ck, False)
             raise EngError("No connection to YouTube (%s)" % repr(e)[:80], 502)
         if status in (429, 503) and attempt < 2:
+            last_err = EngError("YouTube answered %d" % status, status)
             time.sleep(random.uniform(1, 2) if attempt == 0 else random.uniform(3, 6))
             continue
         if status in (400, 404):
+            _cb_record(ck, True)
             raise EngError("YouTube didn't find that", 404)
         if status >= 300:
-            raise EngError("YouTube answered %d" % status, 502)
+            last_err = EngError("YouTube answered %d" % status, 502)
+            if attempt < 2:
+                continue
+            _cb_record(ck, False)
+            raise last_err
         try:
-            return json.loads(raw)
+            obj = json.loads(raw)
         except ValueError:
-            raise EngError("YouTube sent something that isn't JSON", 502)
+            last_err = EngError("YouTube sent something that isn't JSON", 502)
+            if attempt < 2:
+                continue
+            _cb_record(ck, False)
+            raise last_err
+        _cb_record(ck, True)
+        return obj
+    _cb_record(ck, False)
     raise EngError("YouTube is busy", 502)
 
 

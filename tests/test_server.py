@@ -2653,5 +2653,42 @@ class ImgProxyTest(unittest.TestCase):
                 else:
                     os.environ[k] = v
 
+
+class CircuitBreaker(unittest.TestCase):
+    def setUp(self):
+        self._saved_cb = dict(ts._CB)
+        ts._CB.clear()
+
+    def tearDown(self):
+        ts._CB.clear()
+        ts._CB.update(self._saved_cb)
+
+    def test_cb_check_ok_when_no_failures(self):
+        ok, delay = ts._cb_check("videos")
+        self.assertTrue(ok)
+        self.assertEqual(delay, 0)
+
+    def test_cb_record_success_clears_failures(self):
+        ts._cb_record("videos", False)
+        ts._cb_record("videos", False)
+        self.assertEqual(ts._CB["videos"]["fails"], 2)
+        ts._cb_record("videos", True)
+        self.assertNotIn("videos", ts._CB)
+
+    def test_cb_opens_after_max_failures(self):
+        for _ in range(ts._CB_MAX_FAILS):
+            ts._cb_record("search", False)
+        st = ts._CB["search"]
+        self.assertTrue(st["open_until"] > time.time())
+        ok, delay = ts._cb_check("search")
+        self.assertFalse(ok)
+        self.assertGreater(delay, 0)
+
+    def test_cb_key_extracts_endpoint_segment(self):
+        self.assertEqual(ts._cb_key("/api/v1/videos/abc"), "videos")
+        self.assertEqual(ts._cb_key("/api/v1/search"), "search")
+        self.assertEqual(ts._cb_key("/api/v1/channels/UCx"), "channels")
+
+
 if __name__ == "__main__":
     unittest.main()
