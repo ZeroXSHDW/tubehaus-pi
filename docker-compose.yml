@@ -25,7 +25,9 @@ services:
       - ./web:/srv/web:ro
       - caddy-data:/data
     depends_on:
-      - tubehaus
+      tubehaus:
+        # don't serve 502s while the server is still booting
+        condition: service_healthy
 
   tubehaus:
     # prebuilt for amd64 and arm64; `docker compose up -d --build` builds it from this checkout instead
