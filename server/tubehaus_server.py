@@ -7038,7 +7038,7 @@ h1 { font-size: 1rem; margin: 0 0 12px; color: #fff; }
 </style></head><body>
 <h1>Cast to %s</h1>
 <div class="status" id="status">Online — waiting for TV…</div>
-<div class="row"><button class="btn primary" onclick="send({type:'play',id:'%s',t:0})">Play</button>
+<div class="row"><button class="btn primary" onclick="send({type:'toggle'})">Play/Pause</button>
 <button class="btn" onclick="send({type:'pause'})">Pause</button></div>
 <div class="row"><button class="btn" onclick="send({type:'next'})">Next</button>
 <button class="btn" onclick="send({type:'prev'})">Prev</button></div>
@@ -7059,7 +7059,7 @@ function poll(){ fetch('/yt/cast/wait?id='+did+'&since='+seq).then(function(r){r
  document.getElementById('status').textContent='Online ('+d.seq+' cmds)';}).catch(function(e){
  document.getElementById('status').textContent='Offline'; }).finally(function(){setTimeout(poll,2000);}); }
 poll();
-</script></body></html>""" % (esc(name), esc(name), esc(did), esc(did))
+</script></body></html>""" % (esc(name), esc(name), esc(did))
 
 
 # ---------- watch together: a room that keeps everyone's player on the same video and moment ----------
