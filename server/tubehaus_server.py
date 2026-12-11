@@ -7011,6 +7011,57 @@ def cast_wait(qs):
             cast_devs[did]["seen"] = time.time()
 
 
+def cast_control_page(did, name):
+    """Simple HTML remote control for a phone that scanned the QR code."""
+    esc = lambda s: str(s).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    return """<!DOCTYPE html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TubeHaus Cast — %s</title>
+<style>
+* { box-sizing: border-box; }
+body { font-family: system-ui, sans-serif; background: #0b0b0d; color: #eee; margin: 0; padding: 16px; }
+h1 { font-size: 1rem; margin: 0 0 12px; color: #fff; }
+.status { font-size: 0.85rem; color: #94a3b8; margin-bottom: 16px; }
+.row { display: flex; gap: 8px; margin-bottom: 8px; }
+.btn { flex: 1; background: #1e293b; border: 1px solid #334155; color: #fff; border-radius: 10px;
+      padding: 14px 8px; font-size: 1rem; cursor: pointer; text-align: center; }
+.btn:active { background: #334155; }
+.btn.primary { background: #2563eb; border-color: #3b82f6; }
+.btn.primary:active { background: #1d4ed8; }
+.btn.danger { background: #7f1d1d; border-color: #991b1b; }
+.btn.danger:active { background: #991b1b; }
+.vol { flex: 1; display: flex; flex-direction: column; gap: 6px; }
+.vol .row { margin: 0; }
+.log { margin-top: 16px; font-size: 0.75rem; color: #64748b; height: 120px; overflow-y: auto;
+       background: #020204; border: 1px solid #1e293b; border-radius: 8px; padding: 8px; }
+.log div { margin: 2px 0; white-space: pre-wrap; word-break: break-all; }
+</style></head><body>
+<h1>Cast to %s</h1>
+<div class="status" id="status">Online — waiting for TV…</div>
+<div class="row"><button class="btn primary" onclick="send({type:'play',id:'%s',t:0})">Play</button>
+<button class="btn" onclick="send({type:'pause'})">Pause</button></div>
+<div class="row"><button class="btn" onclick="send({type:'next'})">Next</button>
+<button class="btn" onclick="send({type:'prev'})">Prev</button></div>
+<div class="vol"><div class="row"><button class="btn" onclick="send({type:'volume_up'})">Vol +</button>
+<button class="btn" onclick="send({type:'volume_down'})">Vol -</button></div></div>
+<div class="row"><button class="btn danger" onclick="send({type:'power_off'})">Power Off</button></div>
+<div class="log" id="log"></div>
+<script>
+var did = esc("%s"), seq = 0;
+function log(m){ var el=document.getElementById('log'); var d=document.createElement('div');
+ d.textContent=new Date().toLocaleTimeString()+' '+m; el.appendChild(d); el.scrollTop=el.scrollHeight; }
+function send(cmd){ fetch('/yt/cast/send',{method:'POST',headers:{'Content-Type':'application/json'},
+ body:JSON.stringify({to:did,cmd:cmd})}).then(function(r){return r.json();}).then(function(d){
+ if(d.ok){log('sent '+JSON.stringify(cmd));}else{log('error '+JSON.stringify(d));}}).
+ catch(function(e){log('fetch failed '+e);}); }
+function poll(){ fetch('/yt/cast/wait?id='+did+'&since='+seq).then(function(r){return r.json();}).
+ then(function(d){ if(d.seq!==undefined){seq=d.seq;} (d.cmds||[]).forEach(function(c){log('cmd: '+JSON.stringify(c.cmd));});
+ document.getElementById('status').textContent='Online ('+d.seq+' cmds)';}).catch(function(e){
+ document.getElementById('status').textContent='Offline'; }).finally(function(){setTimeout(poll,2000);}); }
+poll();
+</script></body></html>""" % (esc(name), esc(name), esc(did), esc(did))
+
+
 # ---------- watch together: a room that keeps everyone's player on the same video and moment ----------
 # One person opens a room and gets a six-letter code (and a link); others join with it. Whoever plays,
 # pauses, seeks or picks another video moves everyone. A short chat sits beside it. Rooms live in memory
@@ -8636,6 +8687,23 @@ class H(BaseHTTPRequestHandler):
             if p.endswith("/cast/wait"):
                 d = cast_wait(self.qs())
                 return self.send(400 if d.get("error") else 200, d)
+        # QR code pairing: a phone scans http://<tv>/?cast=<device_id> and lands here.
+        # Register the screen as online and serve a remote-control page.
+        if p == "/" and self.qs().get("cast"):
+            did = _cast_id(self.qs().get("cast"))
+            if not did:
+                return self.send(400, {"error": "bad cast id"})
+            name = str(self.qs().get("name") or "QR Device")[:40]
+            tv = self.qs().get("tv") == "1"
+            with cast_cond:
+                cast_devs[did] = {"name": name, "tv": tv, "seen": time.time(), "u": _uid()}
+            html = cast_control_page(did, name)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(html.encode())
+            return
         if p.endswith("/yt/saved"):
             return self.send(200, saved_list())
         if p.endswith("/yt/saved/file"):
