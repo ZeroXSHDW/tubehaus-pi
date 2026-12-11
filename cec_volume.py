@@ -57,7 +57,8 @@ DEFAULT_KEY_MAP = {
 }
 try:
     KEY_MAP = {int(k, 0): v for k, v in json.loads(_KEY_MAP_ENV).items()} if _KEY_MAP_ENV else {}
-except (ValueError, TypeError):
+except (ValueError, TypeError) as e:
+    log("CEC_KEY_MAP invalid JSON, ignoring: %s" % e)
     KEY_MAP = {}
 KEY_MAP.update({int(k, 0): v for k, v in DEFAULT_KEY_MAP.items() if int(k, 0) not in KEY_MAP})
 
@@ -247,8 +248,10 @@ def load():
             if isinstance(d.get("user_keymap"), dict):
                 user_keymap = {int(k, 0): v for k, v in d["user_keymap"].items()
                                if str(k).startswith("0x") or str(k).isdigit()}
-    except Exception:
-        pass
+    except FileNotFoundError:
+        log("no state file yet; using defaults")
+    except Exception as e:
+        log("state load failed, using defaults: %s" % e)
 
 
 def save():
@@ -256,8 +259,8 @@ def save():
         with open(STATE_FILE, "w") as f:
             json.dump({"vol": vol, "mute": mute, "settings": settings,
                        "user_keymap": {hex(k): v for k, v in user_keymap.items()}}, f)
-    except Exception:
-        pass
+    except Exception as e:
+        log("state save failed: %s" % e)
 
 
 def set_vol(v):
