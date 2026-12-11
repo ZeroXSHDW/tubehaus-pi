@@ -7168,6 +7168,8 @@ def party_update(b):
         elif b.get("react") in PARTY_REACTS:
             r.setdefault("reacts", []).append({"e": b["react"], "from": mid, "at": time.time()})
             del r["reacts"][:-20]
+        elif b.get("react"):
+            pass        # an unknown reaction must not fall through and reset the room's state
         else:
             st = _party_state(b, r["state"])
             if not st:

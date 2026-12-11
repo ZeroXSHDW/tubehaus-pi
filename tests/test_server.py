@@ -2716,5 +2716,85 @@ class CircuitBreaker(unittest.TestCase):
         self.assertIn("test_server.py", frames)
 
 
+class PartyRooms(unittest.TestCase):
+    def setUp(self):
+        with ts.party_cond:
+            ts.parties.clear()
+
+    def tearDown(self):
+        with ts.party_cond:
+            ts.parties.clear()
+
+    def create(self, **kw):
+        code, d = ts.party_create({"v": "dQw4w9WgXcQ", "t": 12, "playing": True, "name": "Ann", **kw})
+        self.assertEqual(code, 200)
+        return d
+
+    def test_create_rejects_bad_video_and_sanitizes_name(self):
+        self.assertEqual(ts.party_create({"v": "nope"})[0], 400)
+        d = ts.party_create({"v": "dQw4w9WgXcQ", "name": "<b>\x01Bo\x02</b>"})[1]
+        self.assertEqual(d["members"], ["bBo/b"])
+        self.assertEqual(len(d["code"]), 6)
+        self.assertTrue(set(d["code"]) <= set(ts.PARTY_CODE))
+        d = ts.party_create({"v": "dQw4w9WgXcQ", "name": "  "})[1]
+        self.assertEqual(d["members"], ["Guest"])
+
+    def test_state_time_is_clamped_and_tolerates_junk(self):
+        d = self.create(t=10 ** 9)
+        self.assertEqual(d["state"]["t"], 86400.0)
+        d = self.create(t=-5)
+        self.assertEqual(d["state"]["t"], 0.0)
+        d = self.create(t="abc")
+        self.assertEqual(d["state"]["t"], 0.0)
+
+    def test_join_leave_and_membership(self):
+        d = self.create()
+        code, me = d["code"], d["me"]
+        self.assertEqual(ts.party_join({"code": "ZZZZZZ"})[0], 404)
+        code2, joined = ts.party_join({"code": code.lower(), "name": "Ben"})
+        self.assertEqual(code2, 200)
+        self.assertEqual(sorted(joined["members"]), ["Ann", "Ben"])
+        # rejoining with your member id keeps one seat
+        _, again = ts.party_join({"code": code, "name": "Ben", "me": joined["me"]})
+        self.assertEqual(len(again["members"]), 2)
+        self.assertEqual(ts.party_update({"code": code, "me": "stranger", "say": "hi"})[0], 404)
+        self.assertEqual(ts.party_update({"code": code, "me": joined["me"], "leave": True})[0], 200)
+        self.assertEqual(ts.party_wait({"code": code, "me": joined["me"], "since": "0"})[0], 404)
+        self.assertEqual(ts.party_wait({"code": code, "me": me, "since": "0"})[0], 200)
+
+    def test_chat_reactions_and_state_updates(self):
+        d = self.create()
+        code, me = d["code"], d["me"]
+        for i in range(60):
+            ts.party_update({"code": code, "me": me, "say": f"msg {i}\x07"})
+        _, view = ts.party_wait({"code": code, "me": me, "since": "0"})
+        self.assertEqual(len(view["chat"]), 50)
+        self.assertEqual(view["chat"][-1]["text"], "msg 59")
+        ts.party_update({"code": code, "me": me, "react": "🔥"})
+        _, view = ts.party_wait({"code": code, "me": me, "since": "0"})
+        self.assertEqual([x["e"] for x in view["reacts"]], ["🔥"])
+        # an unknown reaction is ignored, not treated as a state reset
+        ts.party_update({"code": code, "me": me, "react": "💥"})
+        _, view = ts.party_wait({"code": code, "me": me, "since": "0"})
+        self.assertEqual(view["state"]["t"], 12)
+        self.assertTrue(view["state"]["playing"])
+        ts.party_update({"code": code, "me": me, "v": "abc123XYZ_-", "t": 99, "playing": False})
+        _, view = ts.party_wait({"code": code, "me": me, "since": "0"})
+        self.assertEqual((view["state"]["v"], view["state"]["t"], view["state"]["playing"]), ("abc123XYZ_-", 99.0, False))
+        self.assertEqual(view["state"]["by"], "Ann")
+
+    def test_room_full_and_idle_gc(self):
+        d = self.create()
+        code = d["code"]
+        for _ in range(19):
+            self.assertEqual(ts.party_join({"code": code, "name": "x"})[0], 200)
+        self.assertEqual(ts.party_join({"code": code, "name": "one too many"})[0], 403)
+        with ts.party_cond:
+            for m in ts.parties[code]["members"].values():
+                m["seen"] -= 1900
+        self.create()
+        self.assertNotIn(code, ts.parties)
+
+
 if __name__ == "__main__":
     unittest.main()
