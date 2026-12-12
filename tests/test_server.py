@@ -3192,5 +3192,144 @@ class CapDirect(unittest.TestCase):
             ts.cap_direct(self.VID, "../etc")
 
 
+class TopicItems(unittest.TestCase):
+    UC = "UC" + "a" * 22
+
+    def byline(self, name="Chan Name"):
+        return {"runs": [{"text": name, "navigationEndpoint": {"browseEndpoint": {"browseId": self.UC}}}]}
+
+    def test_video_renderer_fields_and_live_badge(self):
+        v = {"videoId": "dQw4w9WgXcQ", "title": {"runs": [{"text": "Hello"}]}, "longBylineText": self.byline(),
+             "lengthText": "3:45", "viewCountText": "1,234 views", "publishedTimeText": "2 days ago",
+             "badges": [{"metadataBadgeRenderer": {"style": "BADGE_STYLE_TYPE_LIVE_NOW"}}]}
+        it = ts.topic_item("videoRenderer", v)
+        self.assertEqual((it["author"], it["authorId"], it["lengthSeconds"], it["liveNow"]),
+                         ("Chan Name", self.UC, 225, True))
+
+    def test_rejects_bad_id_members_only_and_unknown_kinds(self):
+        self.assertIsNone(ts.topic_item("videoRenderer", {"videoId": "short"}))
+        members = {"videoId": "dQw4w9WgXcQ", "badges": [{"metadataBadgeRenderer": {"style": "BADGE_STYLE_TYPE_MEMBERS_ONLY"}}]}
+        self.assertIsNone(ts.topic_item("videoRenderer", members))
+        self.assertIsNone(ts.topic_item("adSlotRenderer", {}))
+        self.assertIsNone(ts.topic_item("lockupViewModel", {"contentId": "dQw4w9WgXcQ",
+                                                           "metadata": {"feedAdMetadataViewModel": {"ad": "x"}}}))
+
+    def test_lockup_video_and_playlist(self):
+        def part(text, browse=None):
+            t = {"content": text}
+            if browse:
+                t["navigationEndpoint"] = {"browseEndpoint": {"browseId": browse}}
+            return {"text": t}
+        lock = {"contentId": "dQw4w9WgXcQ", "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+                "metadata": {"lockupMetadataViewModel": {"title": {"content": "Locked Title"},
+                    "metadata": {"contentMetadataViewModel": {"metadataRows": [
+                        {"metadataParts": [part("Chan Name", self.UC)]},
+                        {"metadataParts": [part("10K views"), part("1 day ago")]}]}}}}}
+        it = ts.topic_item("lockupViewModel", lock)
+        self.assertEqual((it["title"], it["author"], it["authorId"], it["viewCountText"], it["publishedText"]),
+                         ("Locked Title", "Chan Name", self.UC, "10K views", "1 day ago"))
+        pl = {"contentId": "PL" + "x" * 16, "contentType": "LOCKUP_CONTENT_TYPE_PLAYLIST",
+              "metadata": {"lockupMetadataViewModel": {"title": {"content": "Mix Tape"}}}}
+        got = ts.topic_item("lockupViewModel", pl)
+        self.assertEqual((got["type"], got["title"]), ("playlist", "Mix Tape"))
+
+    def test_shorts_and_reel(self):
+        sh = {"onTap": {"innertubeCommand": {"reelWatchEndpoint": {"videoId": "dQw4w9WgXcQ"}}},
+              "overlayMetadata": {"primaryText": {"content": "Short One"}, "secondaryText": {"content": "5K views"}}}
+        it = ts.topic_item("shortsLockupViewModel", sh)
+        self.assertEqual((it["title"], it["short"]), ("Short One", True))
+        reel = ts.topic_item("reelItemRenderer", {"videoId": "abc123XYZ_-",
+                                                  "headline": {"runs": [{"text": "Reel Headline"}]},
+                                                  "viewCountText": "9 views"})
+        self.assertEqual((reel["title"], reel["short"]), ("Reel Headline", True))
+        self.assertIsNone(ts.topic_item("reelItemRenderer", {"videoId": "bad"}))
+
+    def test_topic_items_walks_and_dedupes(self):
+        root = {"contents": [
+            {"videoRenderer": {"videoId": "dQw4w9WgXcQ", "title": {"runs": [{"text": "A"}]}}},
+            {"videoRenderer": {"videoId": "dQw4w9WgXcQ", "title": {"runs": [{"text": "A dup"}]}}},
+            {"reelItemRenderer": {"videoId": "abc123XYZ_-", "headline": {"runs": [{"text": "Short"}]}}},
+        ]}
+        self.assertEqual([(i["videoId"], i["title"]) for i in ts.topic_items(root)],
+                         [("dQw4w9WgXcQ", "A"), ("abc123XYZ_-", "Short")])
+
+
+class BasicAccount(unittest.TestCase):
+    def setUp(self):
+        for f in (ts.USERS, ts.SESSION_KEY):
+            if os.path.exists(f):
+                os.remove(f)
+        ts.auth_tries.clear()
+        ts.basic_ok.clear()
+        ts.auth_signup({"username": "erin", "password": "erin's secret pw"}, "10.0.0.1")
+        ts.auth_tries.clear()
+
+    def tearDown(self):
+        ts.basic_ok.clear()
+        ts.auth_tries.clear()
+
+    def test_correct_wrong_and_unknown(self):
+        self.assertEqual(ts.basic_account("Erin", "erin's secret pw", "10.0.0.2"), "erin")
+        self.assertIsNone(ts.basic_account("erin", "wrong password", "10.0.0.2"))
+        self.assertIsNone(ts.basic_account("nobody", "erin's secret pw", "10.0.0.2"))
+        self.assertIsNone(ts.basic_account("bad name!", "erin's secret pw", "10.0.0.2"))
+
+    def test_lockout_after_ten_tries(self):
+        # seed nine tries on this network, then one real wrong password is the tenth
+        ts.auth_tries["login:10.0.0.3"] = [ts.time.time()] * 9
+        self.assertIsNone(ts.basic_account("erin", "wrong password", "10.0.0.3"))
+        self.assertIsNone(ts.basic_account("erin", "erin's secret pw", "10.0.0.3"))   # locked out even with the right password
+        ts.auth_tries.clear()
+        self.assertEqual(ts.basic_account("erin", "erin's secret pw", "10.0.0.3"), "erin")
+
+    def test_password_change_invalidates_the_cache(self):
+        self.assertEqual(ts.basic_account("erin", "erin's secret pw", "10.0.0.4"), "erin")
+        users = json.load(open(ts.USERS))
+        salt = bytes.fromhex(users["erin"]["salt"])
+        users["erin"]["hash"] = ts._pw_hash("a brand new password", salt)
+        users["erin"]["gen"] = 2
+        json.dump(users, open(ts.USERS, "w"))
+        self.assertIsNone(ts.basic_account("erin", "erin's secret pw", "10.0.0.4"))    # old password, cached under gen 1
+        self.assertEqual(ts.basic_account("erin", "a brand new password", "10.0.0.4"), "erin")
+
+
+class EngCaptionList(unittest.TestCase):
+    VID = "dQw4w9WgXcQ"
+
+    def tearDown(self):
+        with ts.eng_caps_lk:
+            ts.eng_caps.pop(self.VID, None)
+
+    def stub(self, tracks):
+        def fake(vid):
+            with ts.eng_caps_lk:
+                ts.eng_caps[vid] = (ts.time.time(), tracks)
+        return fake
+
+    def test_shape_quoting_and_cache(self):
+        tracks = [{"label": "English (auto)", "language_code": "en", "kind": "asr"},
+                  {"label": "Deutsch & Co", "language_code": "de", "kind": "standard"}]
+        orig = ts._video_json
+        ts._video_json = self.stub(tracks)
+        try:
+            got = ts.eng_caption_list(self.VID)
+        finally:
+            ts._video_json = orig
+        self.assertEqual(got[0]["languageCode"], "en")
+        self.assertEqual(got[1]["url"], f"/companion/api/v1/captions/{self.VID}?label=Deutsch+%26+Co")
+
+        def boom(vid):
+            raise AssertionError("fresh cache must be used")
+        ts._video_json = boom
+        try:
+            self.assertEqual(ts.eng_caption_list(self.VID), got)      # served from cache
+            with ts.eng_caps_lk:                                       # age it past the TTL: refetch happens
+                ts.eng_caps[self.VID] = (ts.time.time() - 4 * 3600, tracks[:1])
+            ts._video_json = self.stub(tracks)
+            self.assertEqual(len(ts.eng_caption_list(self.VID)), 2)
+        finally:
+            ts._video_json = orig
+
+
 if __name__ == "__main__":
     unittest.main()
