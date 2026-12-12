@@ -2960,5 +2960,86 @@ class CastControlPage(unittest.TestCase):
         self.assertIn("/yt/cast/send", page)
 
 
+class GoogleHost(unittest.TestCase):
+    """the SSRF guard every visitor fetch (streams, pictures, captions) passes through"""
+
+    def test_youtube_and_google_over_https_only(self):
+        for u in ("https://www.youtube.com/watch?v=x", "https://i.ytimg.com/vi/x/hq.jpg",
+                  "https://www.googlevideo.com/videoplayback", "https://WWW.YOUTUBE.COM./x",
+                  "https://youtube.com:8443/x", "https://meta.google.com/"):
+            self.assertTrue(ts.google_host(u), u)
+        for u in ("https://evilgoogle.com/", "https://google.com@evil.com/", "http://www.youtube.com/",
+                  "https://notyoutube.com.evil.com/", "https://google.com.evil.com/",
+                  "https://youtube.com.evil.com/", "", "not a url", "https://127.0.0.1/"):
+            self.assertFalse(ts.google_host(u), u)
+
+
+class EngineItems(unittest.TestCase):
+    def test_vitem_defaults_and_counts(self):
+        it = ts.eng_vitem({"videoId": "dQw4w9WgXcQ", "title": "T", "authorId": "UCx",
+                           "viewCountText": "1.2M views", "lengthSeconds": 200}, author="Fallback")
+        self.assertEqual(it["author"], "Fallback")
+        self.assertEqual(it["viewCount"], 1200000)
+        self.assertEqual(it["published"], 0)                    # no date text, no date
+        self.assertEqual(it["videoThumbnails"][0]["url"].split("/vi/")[1], "dQw4w9WgXcQ/maxres.jpg")
+        self.assertNotIn("short", it)
+        short = ts.eng_vitem({"videoId": "dQw4w9WgXcQ", "short": True})
+        self.assertTrue(short["short"])
+
+    def test_chitem_handle_and_subs_from_either_field(self):
+        ch = ts.eng_chitem({"channelId": "UCabc", "title": "Chan", "subscriberCountText": "@handle",
+                            "videoCountText": "1.5M subscribers"})
+        self.assertEqual((ch["channelHandle"], ch["subCount"]), ("@handle", 1500000))
+        self.assertIsNone(ts.eng_chitem({"title": "no id"}))
+        self.assertIsNone(ts.eng_chitem({"channelId": 42}))
+
+    def test_plitem_tolerates_missing_id(self):
+        self.assertEqual(ts.eng_plitem({"title": "PL"})["playlistId"], "")
+        self.assertEqual(ts.eng_plitem({"playlistId": "PLx", "videoCount": 3})["videoCount"], 3)
+
+
+class EnvFixed(unittest.TestCase):
+    def test_env_presence_and_accounts_special_case(self):
+        import unittest.mock as mock
+        with mock.patch.dict(os.environ, {"HT_YT_PROXY": " 1.2.3.4:8080 "}, clear=False):
+            self.assertTrue(ts.env_fixed("HT_YT_PROXY"))
+        with mock.patch.dict(os.environ, {"HT_YT_PROXY": "   "}, clear=False):
+            self.assertFalse(ts.env_fixed("HT_YT_PROXY"))
+        with mock.patch.dict(os.environ, {"TUBEHAUS_AUTH": "basic"}, clear=False):
+            os.environ.pop("HT_ACCOUNTS", None)
+            self.assertTrue(ts.env_fixed("HT_ACCOUNTS"))
+
+
+class ResolveMaster(unittest.TestCase):
+    def run_with(self, stdout, stderr=""):
+        import types
+        orig = ts.subprocess.run
+        ts.subprocess.run = lambda *a, **k: types.SimpleNamespace(stdout=stdout, stderr=stderr)
+        try:
+            return ts.resolve_master("dQw4w9WgXcQ")
+        finally:
+            ts.subprocess.run = orig
+
+    def test_builds_variants_from_hls_formats_only(self):
+        info = json.dumps({"formats": [
+            {"format_id": 98, "protocol": "m3u8_native", "vcodec": "avc1.640028", "acodec": "mp4a.40.2",
+             "height": 720, "width": 1280, "fps": 30, "tbr": 2500, "url": "https://x/720.m3u8"},
+            {"format_id": 140, "protocol": "m3u8", "vcodec": "none", "height": 0, "url": "https://x/audio"},
+            {"format_id": 18, "protocol": "https", "vcodec": "avc1", "height": 360, "width": 640, "url": "https://x/18"},
+            {"format_id": "96", "protocol": "m3u8", "vcodec": "avc1.4d401e", "height": 480, "width": 854, "url": "https://x/480.m3u8"},
+        ]})
+        got = self.run_with(info)
+        self.assertEqual(sorted(got["variants"]), ["96", "98"])
+        self.assertIn("BANDWIDTH=2500000", got["variants"]["98"][0])
+        self.assertIn("RESOLUTION=1280x720", got["variants"]["98"][0])
+        self.assertIn('CODECS="avc1.4d401e,mp4a.40.2"', got["variants"]["96"][0])     # default audio codec
+        self.assertIn("FRAME-RATE=30", got["variants"]["96"][0])                      # default frame rate
+
+    def test_bad_ytdlp_output_raises_with_its_error(self):
+        with self.assertRaises(RuntimeError) as cm:
+            self.run_with("", "ERROR: Video unavailable")
+        self.assertIn("ERROR: Video unavailable", str(cm.exception))
+
+
 if __name__ == "__main__":
     unittest.main()

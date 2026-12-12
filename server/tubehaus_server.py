@@ -4022,7 +4022,7 @@ def _lockup_fix(it, v):
 
 
 def eng_plitem(p):
-    return {"type": "playlist", "title": p.get("title") or "", "playlistId": p["playlistId"],
+    return {"type": "playlist", "title": p.get("title") or "", "playlistId": p.get("playlistId") or "",
             "playlistThumbnail": _https(p.get("playlistThumbnail") or ""), "author": p.get("author") or "",
             "authorId": p.get("authorId") or "", "authorUrl": "/channel/" + (p.get("authorId") or ""),
             "authorVerified": False, "videoCount": p.get("videoCount") or 0, "videos": []}
