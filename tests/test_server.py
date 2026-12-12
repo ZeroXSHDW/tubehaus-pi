@@ -5637,5 +5637,727 @@ class DoctorChecks(unittest.TestCase):
         self.assertEqual(self.stream_calls, 0)
 
 
+class HandlerCookies(unittest.TestCase):
+    """cookie_value / cookie_user / basic_user / secure / send_cookie / app_page on a fake handler."""
+
+    class Fake:
+        def __init__(self, headers=None, path="/", command="GET"):
+            import io as _io
+            self.headers, self.path, self.command = headers or {}, path, command
+            self.client_address = ("127.0.0.1", 1234)
+            self.wfile = _io.BytesIO()
+            self.code, self.hdrs, self.sent = None, {}, None
+
+        def qs(self):
+            return {k: v[0] for k, v in ts.urllib.parse.parse_qs(ts.urllib.parse.urlsplit(self.path).query).items()}
+
+        def client_ip(self):
+            return self.client_address[0]
+
+        def cookie_user(self):
+            return ts.H.cookie_user(self)
+
+        def basic_user(self):
+            return ts.H.basic_user(self)
+
+        def secure(self):
+            return ts.H.secure(self)
+
+        def send_page(self, page):
+            return ts.H.send_page(self, page)
+
+        def send_response(self, code):
+            self.code = code
+
+        def send_header(self, k, v):
+            self.hdrs[k] = v
+
+        def end_headers(self):
+            pass
+
+        def send(self, code, obj):
+            self.sent = (code, obj)
+
+    def setUp(self):
+        self.saved = (ts.ACCOUNTS, ts.OIDC_ONLY, ts.PUBLIC, ts.session_user, ts.basic_account, ts.app_pair_page)
+        self.addCleanup(lambda: (setattr(ts, "ACCOUNTS", self.saved[0]), setattr(ts, "OIDC_ONLY", self.saved[1]),
+                                 setattr(ts, "PUBLIC", self.saved[2]), setattr(ts, "session_user", self.saved[3]),
+                                 setattr(ts, "basic_account", self.saved[4]), setattr(ts, "app_pair_page", self.saved[5])))
+        ts.ACCOUNTS, ts.OIDC_ONLY = True, False
+        ts.session_user = lambda tok: {"good": "alice", "good2": "bob"}.get(tok)
+        self.basic_calls = []
+
+        def fake_basic(user, pw, ip):
+            self.basic_calls.append((user, pw, ip))
+            return "carol" if (user, pw) == ("carol", "pw") else None
+        ts.basic_account = fake_basic
+
+    def basic(self, user="carol", pw="pw"):
+        return "Basic " + base64.b64encode(("%s:%s" % (user, pw)).encode()).decode()
+
+    def test_cookie_value(self):
+        f = self.Fake({"Cookie": "a=1; th_session=tok=with=equals; b=2"})
+        self.assertEqual(ts.H.cookie_value(f, "th_session"), "tok=with=equals")
+        self.assertEqual(ts.H.cookie_value(f, "missing"), "")
+        self.assertEqual(ts.H.cookie_value(self.Fake({}), "th_session"), "")
+
+    def test_cookie_user_from_session_cookie(self):
+        f = self.Fake({"Cookie": "th_session=good"})
+        self.assertEqual(ts.H.cookie_user(f), "alice")
+
+    def test_expired_cookie_falls_through_to_bearer_then_basic(self):
+        f = self.Fake({"Cookie": "th_session=stale", "Authorization": "Bearer good2"})
+        self.assertEqual(ts.H.cookie_user(f), "bob")
+        f = self.Fake({"Cookie": "th_session=stale", "Authorization": self.basic()})
+        self.assertEqual(ts.H.cookie_user(f), "carol")
+        f = self.Fake({"Cookie": "th_session=stale"})
+        self.assertIsNone(ts.H.cookie_user(f))
+
+    def test_bearer_is_case_insensitive_and_trimmed(self):
+        self.assertEqual(ts.H.cookie_user(self.Fake({"Authorization": "bearer  good2 "})), "bob")
+
+    def test_basic_user_once_per_request_and_gates(self):
+        f = self.Fake({"Authorization": self.basic()})
+        self.assertEqual(ts.H.basic_user(f), "carol")
+        self.assertEqual(ts.H.basic_user(f), "carol")
+        self.assertEqual(self.basic_calls, [("carol", "pw", "127.0.0.1")])
+        f2 = self.Fake({"Authorization": self.basic(pw="wrong")})
+        self.assertIsNone(ts.H.basic_user(f2))
+        self.assertIsNone(ts.H.basic_user(f2))
+        self.assertEqual(len(self.basic_calls), 2)          # a wrong password is also tried only once
+        self.assertIsNone(ts.H.basic_user(self.Fake({"Authorization": "Basic a"})))
+        ts.ACCOUNTS = False
+        self.assertIsNone(ts.H.basic_user(self.Fake({"Authorization": self.basic()})))
+        ts.ACCOUNTS, ts.OIDC_ONLY = True, True
+        self.assertIsNone(ts.H.basic_user(self.Fake({"Authorization": self.basic()})))
+
+    def test_secure_follows_the_forwarded_proto(self):
+        ts.PUBLIC = "https://t.example"
+        self.assertTrue(ts.H.secure(self.Fake({})))
+        self.assertFalse(ts.H.secure(self.Fake({"X-Forwarded-Proto": "http"})))
+        ts.PUBLIC = "http://t.example:8080"
+        self.assertFalse(ts.H.secure(self.Fake({})))
+        self.assertTrue(ts.H.secure(self.Fake({"X-Forwarded-Proto": "https"})))
+        ts.PUBLIC = "https://t.example"
+        self.assertTrue(ts.H.secure(self.Fake({"X-Forwarded-Proto": "https, http"})))
+
+    def test_send_cookie_validates_the_token_and_sets_flags(self):
+        token = "alice.123.1." + "a" * 64
+        f = self.Fake({"X-Forwarded-Proto": "https"})
+        ts.H.send_cookie(f, 201, {"ok": True}, token, 3600.9)
+        self.assertEqual(f.code, 201)
+        self.assertEqual(f.hdrs["Set-Cookie"], "th_session=%s; Path=/; Max-Age=3600; HttpOnly; Secure; SameSite=Lax" % token)
+        self.assertEqual(json.loads(f.wfile.getvalue()), {"ok": True})
+        f = self.Fake({})
+        ts.H.send_cookie(f, 200, {"ok": True}, "", 0)
+        self.assertTrue(f.hdrs["Set-Cookie"].startswith("th_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax"))
+        self.assertNotIn("Secure", f.hdrs["Set-Cookie"])
+        f = self.Fake({"X-Forwarded-Proto": "https"})
+        ts.H.send_cookie(f, 200, {}, "not-a-token", 60)
+        self.assertTrue(f.hdrs["Set-Cookie"].startswith("th_session=; "))
+
+    def test_send_page_headers(self):
+        f = self.Fake({})
+        ts.H.send_page(f, "café")
+        body = "café".encode()
+        self.assertEqual(f.code, 200)
+        self.assertEqual(f.hdrs["Content-Type"], "text/html; charset=utf-8")
+        self.assertEqual(f.hdrs["Cache-Control"], "no-store")
+        self.assertEqual(f.hdrs["X-Frame-Options"], "DENY")
+        self.assertEqual(f.hdrs["Content-Length"], str(len(body)))
+        self.assertEqual(f.wfile.getvalue(), body)
+
+    def test_app_page_redirects_signed_out_with_sanitized_code(self):
+        ts.app_pair_page = lambda *a: (_ for _ in ()).throw(AssertionError("no page when signed out"))
+        f = self.Fake({}, path="/api/p/auth/app?c=ab-cd!23ZZ99")
+        ts.H.app_page(f)
+        self.assertEqual(f.code, 302)
+        self.assertEqual(f.hdrs["Location"], "/login?r=%2Fapi%2Fp%2Fauth%2Fapp%3Fc%3Dabcd23ZZ")
+
+    def test_app_page_shows_the_pairing_page_when_signed_in(self):
+        ts.app_pair_page = lambda c, user: "PAGE:%s:%s" % (c, user)
+        f = self.Fake({"Cookie": "th_session=good"}, path="/api/p/auth/app?c=ab-cd")
+        ts.H.app_page(f)
+        self.assertEqual(f.code, 200)
+        self.assertEqual(f.wfile.getvalue(), b"PAGE:ab-cd:alice")
+
+
+class BasicGuardAndLimits(unittest.TestCase):
+    class Fake:
+        def __init__(self, headers=None, command="GET", ip="9.9.9.9"):
+            import io as _io
+            self.headers, self.command, self.ip = headers or {}, command, ip
+            self.client_address = (ip, 1234)
+            self.wfile = _io.BytesIO()
+            self.code, self.hdrs, self.sent = None, {}, None
+
+        def client_ip(self):
+            return self.ip
+
+        def send_response(self, code):
+            self.code = code
+
+        def send_header(self, k, v):
+            self.hdrs[k] = v
+
+        def end_headers(self):
+            pass
+
+        def send(self, code, obj):
+            self.sent = (code, obj)
+
+    def setUp(self):
+        self.saved = (dict(ts.basic_fails), ts.stat, ts.rate_ok, ts.viewer_admit)
+        self.addCleanup(self.restore)
+        ts.basic_fails.clear()
+        self.stat_calls, self.viewer_calls = [], []
+        ts.stat = lambda *a, **k: self.stat_calls.append(a)
+        ts.rate_ok = lambda ip: True
+        ts.viewer_admit = lambda ip: (self.viewer_calls.append(ip), True)[1]
+
+    def restore(self):
+        ts.basic_fails.clear()
+        ts.basic_fails.update(self.saved[0])
+        ts.stat, ts.rate_ok, ts.viewer_admit = self.saved[1], self.saved[2], self.saved[3]
+
+    def test_non_gate_paths_are_not_answered(self):
+        f = self.Fake()
+        self.assertFalse(ts.H.basic_guard(f, "/api/p/yt/lib"))
+        self.assertIsNone(f.code)
+
+    def test_gate_allows_when_not_blocked(self):
+        f = self.Fake()
+        self.assertTrue(ts.H.basic_guard(f, "/api/p/auth/basic-gate"))
+        self.assertEqual((f.code, f.hdrs["Content-Length"]), (204, "0"))
+        self.assertEqual(f.wfile.getvalue(), b"")
+
+    def test_gate_blocks_after_ten_wrong_passwords(self):
+        now = ts.time.time()
+        ts.basic_fails["9.9.9.9"] = [now] * 10
+        f = self.Fake()
+        self.assertTrue(ts.H.basic_guard(f, "/api/p/auth/basic-gate"))
+        self.assertEqual(f.code, 429)
+        self.assertEqual(f.hdrs["Retry-After"], "600")
+        self.assertIn(b"Too many wrong passwords", f.wfile.getvalue())
+
+    def test_fail_endpoint_records_only_with_an_authorization_header(self):
+        now = ts.time.time()
+        ts.basic_fails["9.9.9.9"] = [now] * 9
+        f = self.Fake({"Authorization": "Basic eDp5"})
+        self.assertTrue(ts.H.basic_guard(f, "/api/p/auth/basic-fail"))
+        self.assertEqual(len(ts.basic_fails["9.9.9.9"]), 10)
+        self.assertEqual(f.code, 429)                       # the tenth wrong password blocks at once
+        f = self.Fake({})
+        ts.basic_fails["9.9.9.9"] = [now] * 9
+        self.assertTrue(ts.H.basic_guard(f, "/api/p/auth/basic-fail"))
+        self.assertEqual(len(ts.basic_fails["9.9.9.9"]), 9)
+        self.assertEqual(f.code, 401)
+        self.assertEqual(f.wfile.getvalue(), b"Please sign in.\n")
+
+    def test_head_blocked_sends_no_body_but_the_length(self):
+        now = ts.time.time()
+        ts.basic_fails["9.9.9.9"] = [now] * 10
+        f = self.Fake(command="HEAD")
+        self.assertTrue(ts.H.basic_guard(f, "/api/p/auth/basic-gate"))
+        self.assertEqual(f.code, 429)
+        self.assertEqual(f.wfile.getvalue(), b"")
+        self.assertEqual(int(f.hdrs["Content-Length"]), len(b"Too many wrong passwords from your network. Please try again in 10 minutes.\n"))
+
+    def test_old_failures_are_pruned(self):
+        now = ts.time.time()
+        ts.basic_fails["9.9.9.9"] = [now - 1000] * 10
+        f = self.Fake()
+        self.assertTrue(ts.H.basic_guard(f, "/api/p/auth/basic-gate"))
+        self.assertEqual(f.code, 204)
+        self.assertNotIn("9.9.9.9", ts.basic_fails)
+
+    def test_over_limit_exempts_streams_health_and_pictures(self):
+        for p in ("/companion/videoplayback?id=x", "/api/p/health", "/vi/aaaaaaaaaaa/hq.jpg", "/ggpht/abc"):
+            self.assertFalse(ts.H.over_limit(self.Fake(), p), p)
+        self.assertEqual(self.stat_calls, [])
+
+    def test_over_limit_rate_and_viewer_answers(self):
+        ts.rate_ok = lambda ip: False
+        f = self.Fake()
+        self.assertTrue(ts.H.over_limit(f, "/api/p/yt/feed"))
+        self.assertEqual(f.sent, (429, {"error": "Too many requests. Please slow down a little"}))
+        self.assertEqual(self.stat_calls, [("visitors", "9.9.9.9")])
+        ts.rate_ok = lambda ip: True
+        ts.viewer_admit = lambda ip: (self.viewer_calls.append(ip), False)[1]
+        f = self.Fake()
+        self.assertTrue(ts.H.over_limit(f, "/api/v1/videos/aaaaaaaaaaa"))
+        self.assertEqual(f.sent[0], 503)
+        self.viewer_calls.clear()
+        f = self.Fake()
+        self.assertFalse(ts.H.over_limit(f, "/api/p/yt/feed"))   # not a watch request: viewers not consulted
+        self.assertEqual(self.viewer_calls, [])
+
+
+class LiveCaptionerItagTranscribe(unittest.TestCase):
+    VID = "dQw4w9WgXcQ"
+
+    def setUp(self):
+        self.saved = (ts.live_entry, ts.subprocess.run, ts.WHISPER_MODEL)
+        self.addCleanup(lambda: (setattr(ts, "live_entry", self.saved[0]),
+                                 setattr(ts.subprocess, "run", self.saved[1]),
+                                 setattr(ts, "WHISPER_MODEL", self.saved[2])))
+        ts.WHISPER_MODEL = "/fake/model.bin"
+
+    def make_cc(self):
+        cc = object.__new__(ts.LiveCaptioner)
+        cc.vid, cc.engine, cc.bin, cc.cues = self.VID, "whisper", "/fake/whisper", {}
+        return cc
+
+    def test_itag_picks_the_lowest_bandwidth_variant(self):
+        ts.live_entry = lambda vid: {"variants": {
+            "137": ("#EXT-X-STREAM-INF:BANDWIDTH=2500000,RESOLUTION=1920x1080", "u137"),
+            "160": ("#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=854x480", "u160"),
+            "18": ("no bandwidth line", "u18")}}
+        self.assertEqual(self.make_cc()._itag(), "160")
+
+    def test_itag_without_bandwidth_keeps_the_first_variant(self):
+        ts.live_entry = lambda vid: {"variants": {"137": ("plain", "u"), "160": ("also plain", "u2")}}
+        self.assertEqual(self.make_cc()._itag(), "137")
+
+    def stub_run(self, ffmpeg_rc=0, ffmpeg_err=b"", whisper_out=b"", whisper_rc=0):
+        calls = []
+
+        class R:
+            def __init__(self, rc, out, err):
+                self.returncode, self.stdout, self.stderr = rc, out, err
+
+        def fake_run(cmd, input=None, capture_output=False, timeout=None):
+            calls.append((cmd, input))
+            if cmd[0] == "ffmpeg":
+                return R(ffmpeg_rc, b"", ffmpeg_err)
+            return R(whisper_rc, whisper_out, b"bad model" if whisper_rc else b"")
+        ts.subprocess.run = fake_run
+        return calls
+
+    def test_transcribe_splits_cues_by_segment_and_drops_junk(self):
+        out = ("\n".join([
+            "[0:00:01.000 --> 0:00:03.000] Hello world",
+            "[0:00:02.000 --> 0:00:04.000] Thanks for watching!",
+            "[0:00:05.000 --> 0:00:06.000] Boundary",
+            "[0:00:06.500 --> 0:00:08.000] - Second line",
+            "[0:00:07.000 --> 0:00:07.500] [Music]",
+            "not a cue line",
+        ]) + "\n").encode()
+        calls = self.stub_run(whisper_out=out)
+        cc = self.make_cc()
+        cc.transcribe([10, 11], [b"AAAA", b"BBBB"], [5.0, 5.0])
+        self.assertEqual(calls[0][1], b"AAAABBBB")
+        self.assertEqual(calls[0][0][0], "ffmpeg")
+        self.assertEqual(calls[1][0][:5], ["nice", "-n", "10", "/fake/whisper", "-m"])
+        self.assertIn("/fake/model.bin", calls[1][0])
+        self.assertEqual(cc.cues, {10: [[1.0, 3.0, "Hello world"]],
+                                   11: [[0.0, 1.0, "Boundary"], [1.5, 3.0, "Second line"]]})
+
+    def test_ffmpeg_failure_reports_stderr_even_when_not_utf8(self):
+        self.stub_run(ffmpeg_rc=1, ffmpeg_err=b"\xff\xfe broken pipe")
+        with self.assertRaises(RuntimeError) as cm:
+            self.make_cc().transcribe([10], [b"AAAA"], [5.0])
+        self.assertIn("broken pipe", str(cm.exception))
+
+    def test_whisper_failure_reports_the_exit_code(self):
+        self.stub_run(whisper_rc=2)
+        with self.assertRaises(RuntimeError) as cm:
+            self.make_cc().transcribe([10], [b"AAAA"], [5.0])
+        self.assertIn("whisper exit 2", str(cm.exception))
+        self.assertIn("bad model", str(cm.exception))
+
+
+class CaptionsCleanHandler(unittest.TestCase):
+    VID = "dQw4w9WgXcQ"
+    RAW = b"WEBVTT\n\n00:00:01.000 --> 00:00:03.000\n<b>Hello</b> world\n"
+
+    class Fake:
+        def __init__(self, path):
+            import io as _io
+            self.path, self.wfile = path, _io.BytesIO()
+            self.code, self.hdrs, self.sent = None, {}, None
+
+        def qs(self):
+            return {k: v[0] for k, v in ts.urllib.parse.parse_qs(ts.urllib.parse.urlsplit(self.path).query).items()}
+
+        def send(self, code, obj):
+            self.sent = (code, obj)
+
+        def send_response(self, code):
+            self.code = code
+
+        def send_header(self, k, v):
+            self.hdrs[k] = v
+
+        def end_headers(self):
+            pass
+
+    def setUp(self):
+        self.saved = (ts.eng_caption_list, ts.eng_caption)
+        self.addCleanup(lambda: (setattr(ts, "eng_caption_list", self.saved[0]), setattr(ts, "eng_caption", self.saved[1])))
+        self.list_calls, self.caption_calls = [], []
+        ts.eng_caption_list = lambda vid: (self.list_calls.append(vid), [{"label": "English", "languageCode": "en"}])[1]
+        ts.eng_caption = lambda vid, label="", lang="", tlang="": (
+            self.caption_calls.append((vid, label, lang, tlang)), self.RAW)[1]
+
+    def call(self, path):
+        f = self.Fake(path)
+        ts.H.captions_clean(f)
+        return f
+
+    def test_track_list_mode(self):
+        f = self.call("/companion/api/v1/captions/" + self.VID)
+        self.assertEqual(f.sent, (200, {"captions": [{"label": "English", "languageCode": "en"}]}))
+        self.assertEqual(self.list_calls, [self.VID])
+        self.assertEqual(self.caption_calls, [])
+
+    def test_track_mode_cleans_the_vtt_and_sets_headers(self):
+        f = self.call("/companion/api/v1/captions/%s?label=English" % self.VID)
+        self.assertEqual(self.caption_calls, [(self.VID, "English", "", "")])
+        self.assertEqual(f.code, 200)
+        self.assertEqual(f.hdrs["Content-Type"], "text/vtt; charset=utf-8")
+        self.assertEqual(f.hdrs["Cache-Control"], "private, max-age=3600")
+        body = f.wfile.getvalue().decode()
+        self.assertIn("Hello world", body)
+        self.assertNotIn("<b>", body)
+
+    def test_lang_and_tlang_are_passed_through(self):
+        self.call("/companion/api/v1/captions/%s?lang=en&tlang=ko" % self.VID)
+        self.assertEqual(self.caption_calls, [(self.VID, "", "en", "ko")])
+
+    def test_engine_error_passes_its_code_through(self):
+        def boom(vid, label="", lang="", tlang=""):
+            raise ts.EngError("no such track", 404)
+        ts.eng_caption = boom
+        f = self.call("/companion/api/v1/captions/%s?label=English" % self.VID)
+        self.assertEqual(f.sent, (404, {"error": "no such track"}))
+
+    def test_other_failures_are_a_502(self):
+        def boom(vid, label="", lang="", tlang=""):
+            raise RuntimeError("down")
+        ts.eng_caption = boom
+        f = self.call("/companion/api/v1/captions/%s?label=English" % self.VID)
+        self.assertEqual(f.sent, (502, {"error": "Couldn't get the captions"}))
+
+
+class VideosApiHandler(unittest.TestCase):
+    KEY = "/api/v1/videos/aaaaaaaaaaa"
+
+    class Fake:
+        def __init__(self, path):
+            import io as _io
+            self.path, self.wfile = path, _io.BytesIO()
+            self.code, self.hdrs = None, {}
+
+        def send_response(self, code):
+            self.code = code
+
+        def send_header(self, k, v):
+            self.hdrs[k] = v
+
+        def end_headers(self):
+            pass
+
+    def setUp(self):
+        self.saved = (ts.vid_fetch_once, ts.bot_walled, ts.VID_PREFETCH, ts.threading.Thread, dict(ts.vid_cache), set(ts.vid_busy))
+        self.addCleanup(self.restore)
+        with ts.vid_lk:
+            ts.vid_cache.clear()
+            ts.vid_busy.clear()
+        self.fetch_calls, self.fetch_out, self.threads = [], (200, b"{}"), []
+        ts.vid_fetch_once = lambda key: (self.fetch_calls.append(key), self.fetch_out)[1]
+        ts.bot_walled = lambda: False
+        ts.VID_PREFETCH = 4
+        outer = self
+
+        class FakeThread:
+            def __init__(self, target=None, args=(), name=None, daemon=None):
+                self.rec = {"target": target, "args": args, "name": name, "started": False}
+                outer.threads.append(self.rec)
+
+            def start(self):
+                self.rec["started"] = True
+        ts.threading.Thread = FakeThread
+
+    def restore(self):
+        ts.vid_fetch_once, ts.bot_walled, ts.VID_PREFETCH, ts.threading.Thread = self.saved[0], self.saved[1], self.saved[2], self.saved[3]
+        with ts.vid_lk:
+            ts.vid_cache.clear()
+            ts.vid_cache.update(self.saved[4])
+            ts.vid_busy.clear()
+            ts.vid_busy.update(self.saved[5])
+
+    def call(self, path):
+        f = self.Fake(path)
+        ts.H.videos_api(f)
+        return f
+
+    def test_cold_miss_fetches_prefetches_and_warms_comments(self):
+        self.fetch_out = (200, b'{"recommendedVideos": [1]}')
+        f = self.call(self.KEY)
+        self.assertEqual((f.code, f.wfile.getvalue()), (200, b'{"recommendedVideos": [1]}'))
+        self.assertEqual(self.fetch_calls, [self.KEY])
+        by_name = {t["name"]: t for t in self.threads}
+        self.assertEqual(by_name["vid-warm"]["target"], ts.vid_bg)
+        self.assertEqual(by_name["vid-warm"]["args"], (None, {"recommendedVideos": [1]}))
+        self.assertEqual(by_name["comments-warm"]["target"], ts.eng_api)
+        self.assertEqual(by_name["comments-warm"]["args"], ("/api/v1/comments/aaaaaaaaaaa", {"sort_by": "top"}))
+        self.assertTrue(all(t["started"] for t in self.threads))
+
+    def test_cold_miss_without_recommendations_skips_the_prefetch(self):
+        self.fetch_out = (200, b"not json")
+        f = self.call(self.KEY)
+        self.assertEqual(f.code, 200)
+        self.assertEqual([t["name"] for t in self.threads], ["comments-warm"])
+
+    def test_prefetch_respects_the_bot_wall_and_the_setting(self):
+        self.fetch_out = (200, b'{"recommendedVideos": [1]}')
+        ts.bot_walled = lambda: True
+        self.call(self.KEY)
+        self.assertEqual([t["name"] for t in self.threads], ["comments-warm"])
+        self.threads.clear()
+        ts.bot_walled = lambda: False
+        ts.VID_PREFETCH = 0
+        self.call(self.KEY)
+        self.assertEqual([t["name"] for t in self.threads], ["comments-warm"])
+
+    def test_failed_fetch_passes_through_without_warming(self):
+        self.fetch_out = (502, b"up broken")
+        f = self.call(self.KEY)
+        self.assertEqual((f.code, f.wfile.getvalue()), (502, b"up broken"))
+        self.assertEqual(self.threads, [])
+
+    def test_fresh_cache_hit_needs_no_fetch(self):
+        with ts.vid_lk:
+            ts.vid_cache[self.KEY] = (ts.time.time(), 200, b'{"x": 1}')
+        f = self.call(self.KEY)
+        self.assertEqual(f.wfile.getvalue(), b'{"x": 1}')
+        self.assertEqual(self.fetch_calls, [])
+        self.assertEqual(self.threads, [])
+
+    def test_stale_hit_refreshes_in_background_once(self):
+        with ts.vid_lk:
+            ts.vid_cache[self.KEY] = (ts.time.time() - 1000, 200, b'{"x": 1}')   # > VID_FRESH, < VID_STALE
+        self.call(self.KEY)
+        self.assertEqual(self.fetch_calls, [])
+        self.assertEqual(len(self.threads), 1)
+        self.assertEqual(self.threads[0]["target"], ts.vid_bg)
+        self.assertEqual(self.threads[0]["args"], (self.KEY,))
+        self.call(self.KEY)                       # already refreshing: no second thread
+        self.assertEqual(len(self.threads), 1)
+
+    def test_fast_variant_falls_back_to_the_cached_full_answer(self):
+        with ts.vid_lk:
+            ts.vid_cache[self.KEY] = (ts.time.time(), 200, b'{"x": 2}')
+        f = self.call(self.KEY + "?fast=1")
+        self.assertEqual(f.wfile.getvalue(), b'{"x": 2}')
+        self.assertEqual(self.fetch_calls, [])
+
+    def test_hit_older_than_the_stale_limit_is_refetched(self):
+        with ts.vid_lk:
+            ts.vid_cache[self.KEY] = (ts.time.time() - 8000, 200, b'{"x": 3}')
+        self.fetch_out = (200, b'{"x": 4}')
+        f = self.call(self.KEY)
+        self.assertEqual(self.fetch_calls, [self.KEY])
+        self.assertEqual(f.wfile.getvalue(), b'{"x": 4}')
+
+
+class ShortsCandidatesPool(unittest.TestCase):
+    def setUp(self):
+        self.saved = (ts._sh_pool, ts._sh_after, ts._sh_channel, ts._sh_search, ts._yt_load, ts.yt_feed)
+        self.addCleanup(lambda: (setattr(ts, "_sh_pool", self.saved[0]), setattr(ts, "_sh_after", self.saved[1]),
+                                 setattr(ts, "_sh_channel", self.saved[2]), setattr(ts, "_sh_search", self.saved[3]),
+                                 setattr(ts, "_yt_load", self.saved[4]), setattr(ts, "yt_feed", self.saved[5])))
+        self.pool_calls = []
+        ts._sh_pool = lambda key, ttl, fetch: (self.pool_calls.append((key, ttl, fetch)), ["pool:" + key])[1]
+        ts._sh_after = lambda vid: ("after", vid)
+        ts._sh_channel = lambda cid: ("channel", cid)
+        ts._sh_search = lambda q, region, src, tag=None: ("search", q, region, src, tag)
+        ts._yt_load = lambda: {"subs": ["UCsub0000000000001", "UCother"]}
+        ts.yt_feed = {"items": {"UCsub0000000000001": [
+            {"id": "aaaaaaaaaaa", "short": True},
+            {"id": "bad", "short": True},
+            {"id": "bbbbbbbbbbb", "short": False},
+            {"id": "eeeeeeeeeee", "short": True, "lengthSeconds": "bad-length"},
+        ]}}
+
+    def test_sh_item_tolerates_bad_lengths(self):
+        self.assertEqual(ts._sh_item({"id": "aaaaaaaaaaa", "lengthSeconds": "45.9"}, "kw")["len"], 45)
+        self.assertIsNone(ts._sh_item({"id": "aaaaaaaaaaa", "lengthSeconds": "bad"}, "kw"))
+        sub = ts._sh_item({"id": "aaaaaaaaaaa", "lengthSeconds": "bad"}, "sub")
+        self.assertEqual(sub["len"], 0)
+        self.assertIsNone(ts._sh_item({"id": "aaaaaaaaaaa", "lengthSeconds": 9999}, "kw"))
+        self.assertIsNone(ts._sh_item({"id": "short"}, "sub"))
+        self.assertIsNotNone(ts._sh_item({"id": "aaaaaaaaaaa"}, "chan"))
+
+    def test_candidates_compose_pools_in_order_and_capture_lambdas(self):
+        d = {"seeds": ["ddddddddddd"],
+             "ch": {"UCch1111111111111": 3.0, "UCsub0000000000001": 9.0, "UClow2222222222222": 0.4},
+             "kw": {"dance": 1.0, "genre:pop": 5.0, "rock": 0.5, "music": 2.0}}
+        pools = ts.shorts_candidates(d, "KR", seeds=("aaaaaaaaaaa", "bad-id", "aaaaaaaaaaa", "bbbbbbbbbbb", "ccccccccccc"))
+        self.assertEqual([c[0] for c in self.pool_calls], [
+            "reel:aaaaaaaaaaa", "reel:bbbbbbbbbbb", "ch:UCch1111111111111",
+            "kw:KR:music", "kw:KR:dance", "pop:KR"])
+        self.assertEqual([c[1] for c in self.pool_calls], [1800, 1800, 3600, 1800, 1800, 1800])
+        # pools[2] is the subscriptions pool, built inline (not through _sh_pool)
+        self.assertEqual([x and x["id"] for x in pools[2]], ["aaaaaaaaaaa", None, "eeeeeeeeeee"])
+        fetches = [c[2] for c in self.pool_calls]
+        self.assertEqual(fetches[1](), ("after", "bbbbbbbbbbb"))   # the seed is bound per-pool, not the last one
+        self.assertEqual(fetches[0](), ("after", "aaaaaaaaaaa"))
+        self.assertEqual(fetches[2](), ("channel", "UCch1111111111111"))
+        self.assertEqual(fetches[3](), ("search", "music #shorts", "KR", "kw", "music"))
+        self.assertEqual(fetches[5](), ("search", "#shorts", "KR", "pop", None))
+
+
+class TranslateFallback(unittest.TestCase):
+    RAW = "WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nHello\n\n00:00:03.000 --> 00:00:05.000\nWorld\n"
+
+    class Resp:
+        def __init__(self, body):
+            self._body = body
+
+        def read(self):
+            return self._body
+
+    def setUp(self):
+        self.saved = (ts.LT, ts.urllib.request.urlopen, ts.SUBS, ts.eng_caption_list, ts.eng_caption, ts.cap_direct, ts._translate)
+        self.addCleanup(self.restore)
+        ts.LT = ""
+
+    def restore(self):
+        (ts.LT, ts.urllib.request.urlopen, ts.SUBS, ts.eng_caption_list,
+         ts.eng_caption, ts.cap_direct, ts._translate) = self.saved
+
+    def test_google_success_reports_chunks_as_they_land(self):
+        landed = []
+
+        def fake_urlopen(req, timeout=None):
+            qs = [v for k, v in ts.urllib.parse.parse_qsl(ts.urllib.parse.urlsplit(req.full_url).query) if k == "q"]
+            return self.Resp(json.dumps([[q + "!"] for q in qs]).encode())
+        ts.urllib.request.urlopen = fake_urlopen
+        out = ts._translate(["Hello", "World"], "ko", lambda at, texts: landed.append((at, texts)))
+        self.assertEqual(out, ["Hello!", "World!"])
+        self.assertEqual(landed, [(0, ["Hello!", "World!"])])
+
+    def install_fallback(self, libre_reply):
+        def fake_urlopen(req, timeout=None):
+            url = req.full_url if not isinstance(req, str) else req
+            if "clients5.google.com" in url:
+                raise OSError("429")
+            body = json.loads(req.data)
+            return self.Resp(json.dumps({"translatedText": libre_reply(body["q"])}).encode())
+        ts.urllib.request.urlopen = fake_urlopen
+
+    def test_libretranslate_answers_when_google_refuses(self):
+        ts.LT = "http://lt.example"
+        self.install_fallback(lambda q: ["Hola", "Mundo"])
+        self.assertEqual(ts._translate(["Hello", "World"], "es"), ["Hola", "Mundo"])
+
+    def test_libretranslate_wrong_line_count_keeps_the_originals(self):
+        ts.LT = "http://lt.example"
+        self.install_fallback(lambda q: ["only one"])
+        self.assertEqual(ts._translate(["Hello", "World"], "es"), ["Hello", "World"])
+
+    def test_no_fallback_configured_keeps_the_originals(self):
+        def fake_urlopen(req, timeout=None):
+            raise OSError("429")
+        ts.urllib.request.urlopen = fake_urlopen
+        self.assertEqual(ts._translate(["Hello", "World"], "es"), ["Hello", "World"])
+
+    def test_sub_vtt_lands_translated_cues_and_caches_the_file(self):
+        ts.SUBS = tempfile.mkdtemp(prefix="subs-")
+        ts.eng_caption_list = lambda vid: [{"label": "English", "languageCode": "en"}]
+        ts.eng_caption = lambda vid, label="": self.RAW.encode()
+
+        def fake_translate(lines, tl, on_chunk=None):
+            self.assertEqual(lines, ["Hello", "World"])
+            on_chunk(0, ["Hola", "Mundo"])
+            return ["Hola", "Mundo"]
+        ts._translate = fake_translate
+        data = ts._sub_vtt("dQw4w9WgXcQ", "ko")
+        self.assertIn(b"Hola", data)
+        self.assertIn(b"Mundo", data)
+        self.assertNotIn(b"Hello", data)
+        cache = os.path.join(ts.SUBS, "dQw4w9WgXcQ.ko.vtt")
+        with open(cache, "rb") as fh:
+            self.assertEqual(fh.read(), data)
+        self.assertNotIn(("dQw4w9WgXcQ", "ko"), ts.sub_part)   # the partial entry is dropped at the end
+
+    def test_sub_vtt_falls_back_to_a_direct_caption_fetch(self):
+        ts.SUBS = tempfile.mkdtemp(prefix="subs-")
+        ts.eng_caption_list = lambda vid: (_ for _ in ()).throw(RuntimeError("429"))
+        cap_calls = []
+        ts.cap_direct = lambda vid, lang, auto=False: (cap_calls.append((vid, lang, auto)), self.RAW.encode())[1]
+        ts._translate = lambda lines, tl, on_chunk=None: lines
+        data = ts._sub_vtt("dQw4w9WgXcQ", "ko")
+        self.assertEqual(cap_calls, [("dQw4w9WgXcQ", "en", False)])
+        self.assertIn(b"Hello", data)
+
+    def test_sub_vtt_rejects_bad_ids_and_languages(self):
+        with self.assertRaises(ValueError):
+            ts._sub_vtt("bad", "ko")
+        with self.assertRaises(ValueError):
+            ts._sub_vtt("dQw4w9WgXcQ", "english!")
+
+
+class MusicSongOf(unittest.TestCase):
+    def setUp(self):
+        self.saved = (ts.yt_call, ts._m_cards, ts._album_cached)
+        self.addCleanup(lambda: (setattr(ts, "yt_call", self.saved[0]),
+                                 setattr(ts, "_m_cards", self.saved[1]),
+                                 setattr(ts, "_album_cached", self.saved[2])))
+        self.search_calls, self.opened = [], []
+        self.cards, self.albums = [], {}
+        ts.yt_call = lambda kind, params, **k: (self.search_calls.append((kind, params, k)), {})[1]
+        ts._m_cards = lambda d: self.cards
+        ts._album_cached = lambda bid, hl, region: (self.opened.append(bid), self.albums[bid])[1]
+
+    def test_finds_the_song_on_the_matching_album(self):
+        self.cards = [{"kind": "album", "id": "MPREa1", "sub": "Album • IU • 2017"},
+                      {"kind": "song", "id": "x", "sub": "Song • IU"}]
+        self.albums = {"MPREa1": {"songs": [{"title": "Palette", "len": 280}]}}
+        got = ts.music_song_of("IU - Palette (Official Music Video)", "IU", 285, "en", "US")
+        self.assertEqual(got, {"song": {"title": "Palette", "len": 280}})
+        self.assertEqual(self.opened, ["MPREa1"])
+        kind, params, kw = self.search_calls[0]
+        self.assertEqual(kind, "search")
+        self.assertIn("Palette", params["query"])
+        self.assertIn("IU", params["query"])
+
+    def test_a_longer_recording_than_the_video_is_not_the_song(self):
+        self.cards = [{"kind": "album", "id": "MPREa1", "sub": "Album • IU • 2017"}]
+        self.albums = {"MPREa1": {"songs": [{"title": "Palette", "len": 280}]}}
+        self.assertEqual(ts.music_song_of("IU - Palette (Official Music Video)", "IU", 100, "en", "US"), {})
+        self.assertEqual(self.opened, ["MPREa1"])
+
+    def test_albums_by_other_artists_are_not_opened(self):
+        self.cards = [{"kind": "album", "id": "MPREa1", "sub": "Album • Someone Else • 2017"}]
+        self.albums = {"MPREa1": {"songs": [{"title": "Palette", "len": 280}]}}
+        self.assertEqual(ts.music_song_of("IU - Palette (Official Music Video)", "IU", 285, "en", "US"), {})
+        self.assertEqual(self.opened, [])
+
+    def test_a_short_artist_name_does_not_match_by_substring(self):
+        self.cards = [{"kind": "album", "id": "MPREa1", "sub": "Album • IUXX • 2017"}]
+        self.albums = {"MPREa1": {"songs": [{"title": "Palette", "len": 280}]}}
+        self.assertEqual(ts.music_song_of("IU - Palette (Official Music Video)", "IU", 285, "en", "US"), {})
+        self.assertEqual(self.opened, [])
+
+    def test_a_long_artist_name_matches_by_substring(self):
+        self.cards = [{"kind": "album", "id": "MPREa1", "sub": "Album • Some • 2020"}]
+        self.albums = {"MPREa1": {"songs": [{"title": "Palette", "len": 10}]}}
+        got = ts.music_song_of("Some Artist - Palette", "Some Artist", 0, "en", "US")
+        self.assertEqual(got, {"song": {"title": "Palette", "len": 10}})
+
+    def test_versions_are_not_looked_up(self):
+        self.assertEqual(ts.music_song_of("Palette (Live Ver.)", "IU", 0, "en", "US"), {})
+        self.assertEqual(self.search_calls, [])
+
+    def test_at_most_three_albums_are_opened(self):
+        self.cards = [{"kind": "album", "id": "MPREa%d" % i, "sub": "Album • IU • 2017"} for i in range(4)]
+        self.albums = {"MPREa%d" % i: {"songs": []} for i in range(4)}
+        self.assertEqual(ts.music_song_of("IU - Palette (Official Music Video)", "IU", 285, "en", "US"), {})
+        self.assertEqual(self.opened, ["MPREa0", "MPREa1", "MPREa2"])
+
+
 if __name__ == "__main__":
     unittest.main()

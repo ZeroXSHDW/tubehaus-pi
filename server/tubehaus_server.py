@@ -1185,7 +1185,8 @@ def _sub_vtt(vid, tl):
         sub_part.pop(key, None)
     data = vtt()
     tmp = cache + ".part"
-    open(tmp, "wb").write(data)
+    with open(tmp, "wb") as f:
+        f.write(data)
     os.replace(tmp, cache)
     log("sub", "%s %s->%s %d cues" % (vid, src, tl, len(cues)), t0, every=0)
     return data
@@ -2749,7 +2750,10 @@ def _sh_item(v, src, tags=()):
     vid = v.get("videoId") or v.get("id")
     if not vid or not re.fullmatch(r"[\w-]{11}", vid):
         return None
-    ln = int(v.get("lengthSeconds") or v.get("len") or 0)
+    try:
+        ln = int(float(v.get("lengthSeconds") or v.get("len") or 0))
+    except (TypeError, ValueError):
+        ln = 0
     if src not in ("sub", "chan", "reel") and not (0 < ln <= SH_MAX_LEN):
         return None
     return {"id": vid, "title": v.get("title", ""), "author": v.get("author", ""), "authorId": v.get("authorId", ""),
@@ -7333,7 +7337,7 @@ class LiveCaptioner:
         r = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "mpegts", "-i", "pipe:0", "-vn",
                             "-ar", "16000", "-ac", "1", wav], input=b"".join(blobs), capture_output=True, timeout=30)
         if r.returncode != 0:
-            raise RuntimeError("ffmpeg " + r.stderr.decode()[-120:])
+            raise RuntimeError("ffmpeg " + r.stderr.decode("utf-8", "replace")[-120:])
         # one thread and a 768-frame audio window (~15 s instead of 30 s): same speed
         # on a 10 s chunk, never more than one core, and no 100 % CPU bursts
         r = subprocess.run(["nice", "-n", "10", self.bin, "-m", WHISPER_MODEL, "-f", wav, "-l", WHISPER_LANG,
@@ -8587,7 +8591,9 @@ class H(BaseHTTPRequestHandler):
         for part in (self.headers.get("Cookie") or "").split(";"):
             k, _, v = part.strip().partition("=")
             if k == COOKIE:
-                return session_user(v)
+                user = session_user(v)
+                if user:
+                    return user
         a = self.headers.get("Authorization") or ""
         if a[:7].lower() == "bearer ":          # an app signed in through the browser (app_pair_*)
             return session_user(a[7:].strip())
