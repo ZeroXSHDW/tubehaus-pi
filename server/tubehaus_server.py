@@ -9005,7 +9005,7 @@ class H(BaseHTTPRequestHandler):
         # Thermal throttling endpoint - allow quality reduction from localhost only (POST)
         if p.endswith("/api/p/thermal/quality"):
             cip = self.client_ip()
-            qval = self.qs().get("q", [""])[0]
+            qval = self.qs().get("q", "")
             print("[THERMAL] POST client_ip=%s q=%s" % (cip, qval), flush=True)
             with open("/tmp/thermal_debug.log", "a") as f:
                 f.write("POST client_ip=%s q=%s\n" % (cip, qval))
@@ -9079,10 +9079,6 @@ class H(BaseHTTPRequestHandler):
             return self.send_cookie(200, d, cookie, SESSION_DAYS * 86400)
         if self.over_limit(p):
             return
-        # Thermal throttling endpoint - allow quality reduction from localhost only (POST)
-        if p.endswith("/api/p/thermal/quality"):
-            log("thermal", "POST client_ip=%s q=%s" % (self.client_ip(), self.qs().get("q", [""])[0]))
-            return self.send(403, {"error": "localhost only", "handler": "v2"})
         if p.endswith("/yt/export"):
             name, ctype, data = ytlib_export(str(body.get("format", "")), (body.get("lib") if isinstance(body.get("lib"), dict) else {})
                                              if PUBLIC_MODE or guest() or isinstance(body.get("lib"), dict) else None)

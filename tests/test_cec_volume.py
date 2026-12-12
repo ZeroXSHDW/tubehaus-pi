@@ -637,5 +637,187 @@ class CecHandlerOptions(unittest.TestCase):
         self.assertEqual(buf.getvalue(), "")
 
 
+class CecListen(unittest.TestCase):
+    class FakeStop:
+        def __init__(self, waits):
+            self.waits = list(waits)
+            self.wait_calls = []
+
+        def wait(self, timeout=None):
+            self.wait_calls.append(timeout)
+            return self.waits.pop(0) if self.waits else True
+
+        def is_set(self):
+            return False
+
+    class FakeStdout:
+        def __init__(self, lines):
+            self._it = iter(lines)
+            self.closed = False
+
+        def __iter__(self):
+            return self._it
+
+        def close(self):
+            self.closed = True
+
+    class FakeProc:
+        def __init__(self, cmd, stdout, **kw):
+            self.cmd, self.stdout, self.kw = cmd, stdout, kw
+            self.terminated = self.waited = self.killed = False
+
+        def terminate(self):
+            self.terminated = True
+
+        def wait(self, timeout=None):
+            self.waited = True
+            return 0
+
+        def kill(self):
+            self.killed = True
+
+    def setUp(self):
+        self.saved = (cv.stop, cv.subprocess.Popen, cv.parse_traffic, cv.log,
+                      cv.time.time, cv.random.uniform, cv.os.path.exists, os.environ.get("CEC_ADAPTER"))
+        self.addCleanup(self.restore)
+        self.logs, self.parse_calls, self.popen_calls = [], [], []
+        self.scripts = []
+        cv.log = lambda msg: self.logs.append(msg)
+        cv.parse_traffic = lambda line: self.parse_calls.append(line)
+        cv.random.uniform = lambda a, b: 0.0
+
+        def fake_popen(cmd, **kw):
+            self.popen_calls.append((cmd, kw))
+            item = self.scripts.pop(0)
+            if isinstance(item, Exception):
+                raise item
+            kw.pop("stdout", None)
+            return type(self).FakeProc(cmd, stdout=item, **kw)
+        cv.subprocess.Popen = fake_popen
+
+    def restore(self):
+        (cv.stop, cv.subprocess.Popen, cv.parse_traffic, cv.log,
+         cv.time.time, cv.random.uniform, cv.os.path.exists, adapter) = self.saved
+        if adapter is None:
+            os.environ.pop("CEC_ADAPTER", None)
+        else:
+            os.environ["CEC_ADAPTER"] = adapter
+
+    def test_no_hardware_waits_30s_between_rescans_and_stops(self):
+        os.environ["CEC_ADAPTER"] = "/nonexistent/cec0"
+        cv.os.path.exists = lambda p: False
+        cv.stop = self.FakeStop([True])
+        cv.listen()
+        self.assertEqual(cv.stop.wait_calls, [30.0])
+        self.assertEqual(self.popen_calls, [])
+        self.assertTrue(any("HTTP-only mode" in m for m in self.logs))
+
+    def test_adapter_appearing_resumes_and_quick_exit_backs_off(self):
+        os.environ["CEC_ADAPTER"] = "/nonexistent/cec0"
+        calls = []
+
+        def exists(p):
+            calls.append(p)
+            return len(calls) > 5          # absent at startup, present on the first rescan
+        cv.os.path.exists = exists
+        self.scripts = [self.FakeStdout([])]
+        cv.stop = self.FakeStop([False, True])
+        cv.listen()
+        self.assertTrue(any("adapter appeared" in m for m in self.logs))
+        self.assertEqual(cv.stop.wait_calls, [30.0, 1.0])     # rescan wait, then crash backoff
+        self.assertEqual(len(self.popen_calls), 1)
+        self.assertEqual(self.popen_calls[0][0], cv.cec_client_cmd())
+        self.assertEqual(self.parse_calls, [])
+
+    def test_healthy_run_resets_the_backoff(self):
+        cv.os.path.exists = lambda p: True
+        times = iter([1000.0, 1015.0, 2000.0, 2001.0])
+        cv.time.time = lambda: next(times, 2001.0)
+        self.scripts = [self.FakeStdout(["TRAFFIC: x >> 05:44:41\n", "noise\n"]), self.FakeStdout([])]
+        cv.stop = self.FakeStop([True])
+        cv.listen()
+        self.assertEqual(self.parse_calls, ["TRAFFIC: x >> 05:44:41\n"])   # noise lines are not parsed
+        self.assertTrue(any("exited cleanly" in m for m in self.logs))
+        self.assertEqual(cv.stop.wait_calls, [1.0])          # backoff was reset to 1s by the healthy run
+
+    def test_missing_binary_backs_off_to_hardware_unavailable(self):
+        cv.os.path.exists = lambda p: True
+        self.scripts = [FileNotFoundError("no cec-client")] * 10
+        cv.stop = self.FakeStop([False] * 10 + [True])
+        cv.listen()
+        self.assertEqual(len(self.popen_calls), 10)
+        self.assertEqual(cv.stop.wait_calls[:4], [1.0, 2.0, 4.0, 8.0])
+        self.assertEqual(cv.stop.wait_calls[9], 30.0)        # capped backoff
+        self.assertEqual(cv.stop.wait_calls[10], 30.0)       # the hardware-unavailable rescan cadence
+        self.assertTrue(any("hardware unavailable after 10" in m for m in self.logs))
+
+
+class CecServe(unittest.TestCase):
+    def setUp(self):
+        self.saved = (cv.PORT, cv.CEC_BIND_ADDR, cv.stop, cv.time.sleep)
+        self.addCleanup(self.restore)
+
+    def restore(self):
+        cv.PORT, cv.CEC_BIND_ADDR, cv.stop, cv.time.sleep = self.saved
+
+    def free_port(self):
+        import socket
+        s = socket.socket()
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+        s.close()
+        return port
+
+    def test_busy_port_retries_nine_times_then_raises(self):
+        import socket
+        holder = socket.socket()
+        holder.bind(("127.0.0.1", 0))
+        holder.listen(1)
+        self.addCleanup(holder.close)
+        cv.PORT = holder.getsockname()[1]
+        cv.CEC_BIND_ADDR = "127.0.0.1"
+        sleeps = []
+        cv.time.sleep = lambda s: sleeps.append(s)
+        with self.assertRaises(OSError) as cm:
+            cv.serve()
+        self.assertEqual(cm.exception.errno, 98)
+        self.assertEqual(sleeps, [0.5] * 9)
+
+    def test_serve_answers_health_and_stops_on_the_stop_event(self):
+        import _thread
+        import socket
+        import threading
+        import urllib.request
+        cv.PORT = self.free_port()
+        cv.CEC_BIND_ADDR = "127.0.0.1"
+        cv.stop = threading.Event()
+        done = threading.Event()
+
+        def run():
+            try:
+                cv.serve()
+            finally:
+                done.set()
+        _thread.start_new_thread(run, ())
+        body = None
+        for _ in range(100):
+            try:
+                with urllib.request.urlopen("http://127.0.0.1:%d/health" % cv.PORT, timeout=2) as r:
+                    body = r.read()
+                break
+            except Exception:
+                if done.is_set():
+                    break
+                cv.time.sleep(0.05)
+        self.assertIsNotNone(body, "serve() never answered /health")
+        self.assertIn(b'"ok": true', body)
+        cv.stop.set()
+        try:
+            socket.create_connection(("127.0.0.1", cv.PORT), timeout=2).close()   # wake handle_request
+        except OSError:
+            pass
+        self.assertTrue(done.wait(5), "serve() did not stop")
+
+
 if __name__ == "__main__":
     unittest.main()

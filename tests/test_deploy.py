@@ -217,6 +217,42 @@ class ControlServerModule(unittest.TestCase):
             self.cs.log("hello-dashboard")
         self.assertRegex(buf.getvalue(), r"^\[control-server \d\d:\d\d:\d\d\] hello-dashboard\n$")
 
+    def test_main_serves_health_and_exits_cleanly_on_sigterm(self):
+        import signal
+        import socket
+        import subprocess
+        import sys
+        import time
+        import urllib.request
+        probe = socket.socket()
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+        probe.close()
+        env = dict(os.environ, CONTROL_PORT=str(port))
+        proc = subprocess.Popen(
+            [sys.executable, os.path.join(ROOT, "deploy/config/control-server.py")],
+            env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        try:
+            ok = False
+            deadline = time.time() + 10
+            while time.time() < deadline and proc.poll() is None:
+                try:
+                    with urllib.request.urlopen("http://127.0.0.1:%d/health" % port, timeout=2) as r:
+                        ok = r.status == 200 and r.read() == b'{"ok": true}'
+                    break
+                except Exception:
+                    time.sleep(0.1)
+            self.assertTrue(ok, "control-server main did not come up on :%d" % port)
+            proc.send_signal(signal.SIGTERM)
+            out, _ = proc.communicate(timeout=10)
+            self.assertEqual(proc.returncode, 0)
+            self.assertIn("received signal 15", out)
+            self.assertIn("control dashboard stopped", out)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=5)
+
     def test_th_success_first_try(self):
         calls = self.install_urlopen([b'{"ok":1}'])
         self.assertEqual(self.saved[1]("/api/p/yt/hub/profile"), (200, b'{"ok":1}'))

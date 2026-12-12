@@ -6645,6 +6645,255 @@ class PlaylistStreamSSE(unittest.TestCase):
         with ts.playlist_subs_lock:
             self.assertEqual(ts.playlist_subs, [])
 
+    def test_keepalive_thread_posts_a_comment_every_15_seconds(self):
+        import _thread
+        saved_thread, saved_sleep = ts.threading.Thread, ts.time.sleep
+        targets = []
+
+        class FakeThread:
+            def __init__(self, target=None, daemon=None):
+                self.target, self.daemon = target, daemon
+                targets.append(self)
+
+            def start(self):
+                pass
+
+        f = self.Fake()
+        done, errors = [], []
+
+        def run():
+            try:
+                ts.H.do_GET(f)
+            except Exception as ex:
+                errors.append(ex)
+            finally:
+                done.append(1)
+        q = None
+        try:
+            ts.threading.Thread = FakeThread
+            _thread.start_new_thread(run, ())
+            for _ in range(200):
+                with ts.playlist_subs_lock:
+                    if ts.playlist_subs:
+                        q = ts.playlist_subs[0]
+                        break
+                if done:
+                    break
+                ts.time.sleep(0.01)
+            self.assertIsNotNone(q, "the stream never subscribed")
+            q.put(None)
+            for _ in range(200):
+                if done:
+                    break
+                ts.time.sleep(0.01)
+        finally:
+            ts.threading.Thread = saved_thread
+        self.assertEqual(errors, [])
+        self.assertEqual(len(targets), 1)
+        sleeps = []
+
+        class StopLoop(Exception):
+            pass
+
+        def fake_sleep(s):
+            sleeps.append(s)
+            if len(sleeps) == 2:
+                raise StopLoop()
+        ts.time.sleep = fake_sleep
+        try:
+            with self.assertRaises(StopLoop):
+                targets[0].target()
+        finally:
+            ts.time.sleep = saved_sleep
+        self.assertEqual(sleeps, [15, 15])
+        self.assertEqual(q.get_nowait(), b": keepalive\n\n")
+
+
+class ThermalQualityHandler(unittest.TestCase):
+    """GET/POST /api/p/thermal/quality: localhost-only POST, quality file in /tmp."""
+
+    QUALITY_FILE = "/tmp/tubehaus_thermal_quality"
+
+    class Fake:
+        def __init__(self, path, ip="127.0.0.1", command="GET", body=b"{}"):
+            import io as _io
+            self.path, self.command, self.ip = path, command, ip
+            self.headers = {"Content-Length": str(len(body))}
+            self.rfile = _io.BytesIO(body)
+            self.wfile = _io.BytesIO()
+            self.client_address = (ip, 1234)
+            self.close_connection = False
+            self.code, self.hdrs, self.sent = None, {}, None
+
+        def qs(self):
+            return {k: v[0] for k, v in ts.urllib.parse.parse_qs(ts.urllib.parse.urlsplit(self.path).query).items()}
+
+        def client_ip(self):
+            return self.ip
+
+        def cookie_user(self):
+            return ts.H.cookie_user(self)
+
+        def basic_guard(self, p):
+            return False
+
+        def cross_site(self, p):
+            return False
+
+        def needs_sign_in(self, p):
+            return False
+
+        def over_limit(self, p):
+            return False
+
+        def send(self, code, obj):
+            self.sent = (code, obj)
+            return ts.H.send(self, code, obj)
+
+        def send_response(self, code):
+            self.code = code
+
+        def send_header(self, k, v):
+            self.hdrs[k] = v
+
+        def end_headers(self):
+            pass
+
+    def setUp(self):
+        self.saved_accounts = ts.ACCOUNTS
+        self.addCleanup(lambda: setattr(ts, "ACCOUNTS", self.saved_accounts))
+        ts.ACCOUNTS = False
+        self.saved_quality = None
+        if os.path.exists(self.QUALITY_FILE):
+            with open(self.QUALITY_FILE, "rb") as fh:
+                self.saved_quality = fh.read()
+            os.remove(self.QUALITY_FILE)
+        self.addCleanup(self.restore_quality)
+
+    def restore_quality(self):
+        if os.path.exists(self.QUALITY_FILE):
+            os.remove(self.QUALITY_FILE)
+        if self.saved_quality is not None:
+            with open(self.QUALITY_FILE, "wb") as fh:
+                fh.write(self.saved_quality)
+
+    def set_quality(self, text):
+        with open(self.QUALITY_FILE, "w") as fh:
+            fh.write(text)
+
+    def read_quality(self):
+        with open(self.QUALITY_FILE) as fh:
+            return fh.read()
+
+    def post(self, query, ip="127.0.0.1"):
+        f = self.Fake("/api/p/thermal/quality" + query, ip=ip, command="POST")
+        ts.H.do_POST(f)
+        return f
+
+    def test_post_from_non_localhost_is_refused(self):
+        self.set_quality("480")
+        f = self.post("?q=720", ip="172.18.0.1")
+        self.assertEqual(f.sent[0], 403)
+        self.assertEqual(f.sent[1]["error"], "localhost only")
+        self.assertEqual(self.read_quality(), "480")
+
+    def test_post_valid_quality_is_stored_whole(self):
+        f = self.post("?q=720")
+        self.assertEqual(f.sent, (200, {"ok": True, "quality": "720"}))
+        self.assertEqual(self.read_quality(), "720")
+        f = self.post("?q=4320")
+        self.assertEqual(f.sent, (200, {"ok": True, "quality": "4320"}))
+        self.assertEqual(self.read_quality(), "4320")
+
+    def test_post_invalid_or_missing_quality_is_a_400_with_the_value(self):
+        f = self.post("?q=999")
+        self.assertEqual(f.sent, (400, {"error": "invalid quality", "handler": "v1", "q": "999"}))
+        self.assertFalse(os.path.exists(self.QUALITY_FILE))
+        f = self.post("")
+        self.assertEqual(f.sent[0], 400)
+        self.assertEqual(f.sent[1]["q"], "")
+
+    def test_get_returns_the_stored_quality_or_empty(self):
+        f = self.Fake("/api/p/thermal/quality")
+        ts.H.do_GET(f)
+        self.assertEqual(f.sent, (200, {"quality": ""}))
+        self.set_quality("1080\n")
+        f = self.Fake("/api/p/thermal/quality")
+        ts.H.do_GET(f)
+        self.assertEqual(f.sent, (200, {"quality": "1080"}))
+
+
+class HandlerDelete(unittest.TestCase):
+    class Fake:
+        def __init__(self, path):
+            import io as _io
+            self.path, self.command = path, "DELETE"
+            self.headers = {}
+            self.client_address = ("127.0.0.1", 1234)
+            self.wfile = _io.BytesIO()
+            self.close_connection = False
+            self.code, self.hdrs, self.sent = None, {}, None
+
+        def client_ip(self):
+            return ts.H.client_ip(self)
+
+        def cookie_user(self):
+            return ts.H.cookie_user(self)
+
+        def basic_guard(self, p):
+            return ts.H.basic_guard(self, p)
+
+        def cross_site(self, p):
+            return ts.H.cross_site(self, p)
+
+        def needs_sign_in(self, p):
+            return ts.H.needs_sign_in(self, p)
+
+        def send(self, code, obj):
+            self.sent = (code, obj)
+            return ts.H.send(self, code, obj)
+
+        def send_response(self, code):
+            self.code = code
+
+        def send_header(self, k, v):
+            self.hdrs[k] = v
+
+        def end_headers(self):
+            pass
+
+    def setUp(self):
+        self.saved = (ts.ACCOUNTS, ts._playlist_save, ts._playlist_broadcast, ts._device_unregister)
+        self.addCleanup(lambda: (setattr(ts, "ACCOUNTS", self.saved[0]),
+                                 setattr(ts, "_playlist_save", self.saved[1]),
+                                 setattr(ts, "_playlist_broadcast", self.saved[2]),
+                                 setattr(ts, "_device_unregister", self.saved[3])))
+        ts.ACCOUNTS = False
+        self.saved_playlists, self.broadcasts, self.unregistered = [], [], []
+        ts._playlist_save = lambda items: self.saved_playlists.append(items)
+        ts._playlist_broadcast = lambda *a: self.broadcasts.append(a)
+        ts._device_unregister = lambda did: self.unregistered.append(did)
+
+    def test_delete_playlist_clears_and_broadcasts(self):
+        f = self.Fake("/api/playlist")
+        ts.H.do_DELETE(f)
+        self.assertEqual(self.saved_playlists, [[]])
+        self.assertEqual(self.broadcasts, [("clear", {"items": [], "enriched": []})])
+        self.assertEqual(f.sent, (200, {"items": [], "cleared": True}))
+
+    def test_delete_device_unregisters(self):
+        f = self.Fake("/api/devices/dev123")
+        ts.H.do_DELETE(f)
+        self.assertEqual(self.unregistered, ["dev123"])
+        self.assertEqual(f.sent, (200, {"ok": True, "deviceId": "dev123"}))
+
+    def test_delete_unknown_path_is_404(self):
+        f = self.Fake("/api/p/yt/lib")
+        ts.H.do_DELETE(f)
+        self.assertEqual(f.sent, (404, {"error": "not found"}))
+        self.assertEqual(self.unregistered, [])
+        self.assertEqual(self.saved_playlists, [])
+
 
 if __name__ == "__main__":
     unittest.main()
