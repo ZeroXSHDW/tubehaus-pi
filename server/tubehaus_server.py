@@ -9099,6 +9099,14 @@ class H(BaseHTTPRequestHandler):
                     _playlist_save([])
                 _playlist_broadcast("clear", {"items": [], "enriched": []})
                 return self.send(200, {"items": [], "cleared": True})
+            if action == "remove":
+                if not re.fullmatch(r"[\w-]{11}", vid):
+                    return self.send(400, {"error": "Invalid video ID"})
+                with playlist_lock:
+                    items = [x for x in _playlist_load() if x != vid]
+                    _playlist_save(items)
+                _playlist_broadcast("add", {"videoId": vid, "removed": True, "items": items, "enriched": _playlist_enrich(items)})
+                return self.send(200, {"items": items, "removed": vid})
             if not re.fullmatch(r"[\w-]{11}", vid):
                 return self.send(400, {"error": "Invalid video ID"})
             with playlist_lock:

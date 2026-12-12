@@ -819,5 +819,318 @@ class CecServe(unittest.TestCase):
         self.assertTrue(done.wait(5), "serve() did not stop")
 
 
+class CecHandlerRoutes(unittest.TestCase):
+    class Fake:
+        def __init__(self, path, body=b""):
+            import io as _io
+            self.path = path
+            self.headers = {"Content-Length": str(len(body))}
+            self.rfile = _io.BytesIO(body)
+            self.wfile = _io.BytesIO()
+            self.code, self.hdrs = None, {}
+
+        def send_response(self, code):
+            self.code = code
+
+        def send_header(self, k, v):
+            self.hdrs[k] = v
+
+        def end_headers(self):
+            pass
+
+        def _cors(self):
+            return cv.Handler._cors(self)
+
+        def _read_body(self):
+            return cv.Handler._read_body(self)
+
+        def json_body(self):
+            return json.loads(self.wfile.getvalue())
+
+    class FakeStop:
+        def __init__(self):
+            self.set_calls = 0
+
+        def set(self):
+            self.set_calls += 1
+
+        def is_set(self):
+            return False
+
+    def setUp(self):
+        self.saved = (cv.vol, cv.mute, cv.action, cv.power_on, cv.now_playing,
+                      cv.AUTO_STANDBY_IDLE_SINCE, dict(cv.settings), dict(cv.user_keymap),
+                      list(cv.cec_traffic), cv.HANDLE_POWER, cv.send_cec_command,
+                      cv.send_cec_volume, cv.save, cv.stop, cv.handle_power_off, cv.warp_status)
+        self.addCleanup(self.restore)
+        self.commands, self.volume_calls, self.saves, self.power_offs = [], [], [], []
+        cv.send_cec_command = lambda cmd: self.commands.append(cmd)
+        cv.send_cec_volume = lambda old, new: self.volume_calls.append((old, new))
+        cv.save = lambda: self.saves.append(1)
+        cv.handle_power_off = lambda: self.power_offs.append(1)
+        cv.warp_status = lambda: "off"
+        cv.vol, cv.mute, cv.action, cv.power_on = 40, False, None, True
+        cv.now_playing = None
+        cv.user_keymap = {}
+
+    def restore(self):
+        (cv.vol, cv.mute, cv.action, cv.power_on, cv.now_playing, cv.AUTO_STANDBY_IDLE_SINCE,
+         settings, user_keymap, traffic, cv.HANDLE_POWER, cv.send_cec_command, cv.send_cec_volume,
+         cv.save, cv.stop, cv.handle_power_off, cv.warp_status) = self.saved
+        cv.settings.clear()
+        cv.settings.update(settings)
+        cv.user_keymap.clear()
+        cv.user_keymap.update(user_keymap)
+        cv.cec_traffic[:] = traffic
+
+    def get(self, path):
+        f = self.Fake(path)
+        cv.Handler.do_GET(f)
+        return f
+
+    def post(self, path, obj=None, raw=None):
+        body = raw if raw is not None else json.dumps(obj or {}).encode()
+        f = self.Fake(path, body)
+        cv.Handler.do_POST(f)
+        return f
+
+    def test_volume_peeks_but_action_pop_clears(self):
+        cv.action = "next"
+        f = self.get("/volume")
+        self.assertEqual(f.json_body()["action"], "next")
+        self.assertEqual(cv.action, "next")               # /volume does not consume
+        f = self.get("/action/pop")
+        self.assertEqual(f.json_body()["action"], "next")
+        self.assertIsNone(cv.action)                      # /action/pop hands it out once
+        cv.set_action("quality", quality="720")
+        f = self.get("/action/pop")
+        self.assertEqual(f.json_body()["action"], "quality")
+        self.assertEqual(f.json_body()["quality"], "720")
+
+    def test_health_status_settings_now_playing_and_discover(self):
+        cv.vol = 42
+        f = self.get("/health")
+        self.assertEqual(f.json_body(), {"ok": True, "vol": 42, "mute": False, "action": None,
+                                         "power_on": True, "warp": "off"})
+        cv.set_now_playing({"id": "aaaaaaaaaaa"})
+        f = self.get("/now-playing")
+        self.assertEqual(f.json_body()["now_playing"]["id"], "aaaaaaaaaaa")
+        f = self.get("/status")
+        self.assertEqual(f.json_body()["settings"]["max_height"], cv.settings["max_height"])
+        f = self.get("/settings")
+        self.assertTrue(f.json_body()["ok"])
+        cv.cec_traffic.append("TRAFFIC: [0] >> 05:44:41")
+        f = self.get("/cec/discover")
+        body = f.json_body()
+        self.assertEqual(body["traffic"], ["TRAFFIC: [0] >> 05:44:41"])
+        self.assertEqual(body["key_map"]["0x41"], "volume_up")
+
+    def test_unknown_get_and_post_are_404(self):
+        self.assertEqual(self.get("/nope").code, 404)
+        self.assertEqual(self.post("/nope", {}).code, 404)
+
+    def test_volume_set_steps_and_clamps(self):
+        f = self.post("/volume/set", {"vol": 50})
+        self.assertEqual(f.json_body(), {"vol": 50, "mute": False})
+        self.assertEqual(self.volume_calls, [(40, 50)])
+        f = self.post("/volume/set", {"vol": 150})
+        self.assertEqual(f.json_body()["vol"], 100)
+        self.assertEqual(self.volume_calls[-1], (50, 100))
+
+    def test_volume_set_zero_mutes_and_unmute_at_zero_restores(self):
+        f = self.post("/volume/set", {"vol": 0})
+        self.assertEqual(f.json_body(), {"vol": 0, "mute": True})
+        self.assertEqual(self.commands, ["tx 50:4B:00"])
+        self.commands.clear()
+        f = self.post("/volume/set", {"mute": False})
+        self.assertEqual(f.json_body(), {"vol": cv.DEFAULT_VOL, "mute": False})
+        self.assertEqual(self.commands, ["tx 50:4B:%02x" % cv.DEFAULT_VOL])
+
+    def test_volume_set_mute_only_changes_state(self):
+        f = self.post("/volume/set", {"mute": True})
+        self.assertEqual(f.json_body(), {"vol": 40, "mute": True})
+        f = self.post("/volume/set", {"mute": False})
+        self.assertEqual(f.json_body(), {"vol": 40, "mute": False})
+
+    def test_volume_set_invalid_vol_is_a_400_not_a_500(self):
+        f = self.post("/volume/set", {"vol": "loud"})
+        self.assertEqual(f.code, 400)
+        self.assertEqual(f.json_body(), {"error": "invalid vol"})
+        self.assertEqual(cv.vol, 40)
+        self.assertEqual(self.commands, [])
+        self.assertEqual(self.volume_calls, [])
+
+    def test_settings_post_copies_only_known_keys(self):
+        f = self.post("/settings", {"max_height": 1080, "bogus_key": 1})
+        self.assertEqual(cv.settings["max_height"], 1080)
+        self.assertNotIn("bogus_key", cv.settings)
+        self.assertEqual(f.json_body()["settings"]["max_height"], 1080)
+        self.assertEqual(len(self.saves), 1)
+
+    def test_track_and_action_routes(self):
+        self.assertEqual(self.post("/track/next", {}).code, 204)
+        self.assertEqual(cv.pop_action(), "next")
+        self.assertEqual(self.post("/action/play_pause", {}).code, 204)
+        self.assertEqual(cv.pop_action(), "play_pause")
+        self.assertEqual(self.post("/action/up", {}).code, 204)
+        self.assertEqual(cv.pop_action(), "up")
+        self.assertEqual(self.post("/action/bogus", {}).code, 404)
+        self.assertIsNone(cv.action)
+        self.assertEqual(self.post("/action/quality", {"quality": "720"}).code, 204)
+        self.assertEqual(cv.pop_action(), {"action": "quality", "quality": "720"})
+        self.assertEqual(self.post("/action/quality", {}).code, 400)
+        self.assertEqual(self.post("/action/prefer60fps", {"enabled": False}).code, 204)
+        self.assertEqual(cv.pop_action(), {"action": "prefer60fps", "quality": False})
+        self.assertEqual(self.post("/action/prefer60fps", {}).code, 400)
+
+    def test_power_off_channel_switch_and_misc_actions(self):
+        self.assertEqual(self.post("/power/off", {}).code, 204)
+        self.assertFalse(cv.power_on)
+        self.assertEqual(self.power_offs, [1])
+        self.assertEqual(self.post("/channel/switch", {"channel_id": "UCx"}).code, 204)
+        self.assertEqual(cv.settings["pending_channel"], "UCx")
+        self.assertEqual(self.post("/channel/switch", {}).code, 400)
+        self.assertEqual(self.post("/action/refresh_queue", {}).code, 204)
+        self.assertTrue(cv.settings["refresh_queue"])
+        stop = self.FakeStop()
+        cv.stop = stop
+        self.assertEqual(self.post("/action/restart_cec_bridge", {}).code, 204)
+        self.assertEqual(stop.set_calls, 1)
+
+    def test_now_playing_post_sets_and_clears(self):
+        f = self.post("/now-playing", {"id": "aaaaaaaaaaa", "title": "T"})
+        self.assertEqual(f.json_body()["now_playing"]["id"], "aaaaaaaaaaa")
+        f = self.post("/now-playing", raw=b"[1, 2]")       # non-dict body clears it
+        self.assertIsNone(f.json_body()["now_playing"])
+        self.assertIsNone(cv.now_playing)
+
+    def test_keymap_set_get_round_trip(self):
+        cv.user_keymap = {0x42: "volume_down"}
+        f = self.post("/cec/keymap/set", {"0x41": "track_next", "0x42": "", "bad-key": "volume_up", "0x43": "explode"})
+        body = f.json_body()
+        self.assertEqual(body["keymap"], {"0x41": "track_next"})   # empty removes, bad keys/actions ignored
+        self.assertEqual(cv.user_keymap, {0x41: "track_next"})
+        f = self.post("/cec/keymap/get", {})
+        keymap = f.json_body()["keymap"]
+        self.assertEqual(keymap["0x41"], "track_next")             # user mapping wins
+        self.assertEqual(keymap["0x42"], "volume_down")            # defaults still present
+
+
+class CecDoctor(unittest.TestCase):
+    def setUp(self):
+        import builtins
+        import glob as _glob
+        self.builtins = builtins
+        self.saved = (cv.os.path.exists, cv.os.access, cv.subprocess.run, _glob.glob,
+                      builtins.open, cv.STATE_FILE, os.environ.get("CEC_ADAPTER"))
+        self.addCleanup(self.restore)
+        self.existing, self.accessible, self.cards = set(), set(), []
+        self.temp_text = "50000"
+        self.which_ok = True
+        os.environ["CEC_ADAPTER"] = "/dev/cec0"
+        cv.os.path.exists = lambda p: p in self.existing
+        cv.os.access = lambda p, mode: p in self.accessible
+
+        def fake_run(cmd, **kw):
+            if not self.which_ok:
+                raise FileNotFoundError("which")
+
+            class R:
+                returncode = 0
+                stdout = "/usr/bin/cec-client\n"
+            return R()
+        cv.subprocess.run = fake_run
+        _glob.glob = lambda pattern: list(self.cards)
+        outer = self
+
+        def fake_open(path, *a, **k):
+            if path == "/sys/class/thermal/thermal_zone0/temp":
+                if outer.temp_text is None:
+                    raise FileNotFoundError(path)
+                import io as _io
+                return _io.StringIO(outer.temp_text)
+            if isinstance(path, str) and path.startswith("/proc/asound/"):
+                import io as _io
+                if path.endswith("/id"):
+                    return _io.StringIO("vc4-hdmi")
+                if path.endswith("/pcm0p/sub0/status"):
+                    return _io.StringIO("state: RUNNING\n")
+            return outer.saved[4](path, *a, **k)
+        builtins.open = fake_open
+
+    def restore(self):
+        import builtins
+        import glob as _glob
+        (cv.os.path.exists, cv.os.access, cv.subprocess.run, _glob.glob,
+         builtins.open, cv.STATE_FILE, adapter) = self.saved
+        if adapter is None:
+            os.environ.pop("CEC_ADAPTER", None)
+        else:
+            os.environ["CEC_ADAPTER"] = adapter
+
+    def set_state_file(self, content):
+        fd, path = tempfile.mkstemp(prefix="cec-doctor-", suffix=".json")
+        with os.fdopen(fd, "w") as f:
+            f.write(content)
+        cv.STATE_FILE = path
+        self.addCleanup(os.remove, path)
+
+    def run_doctor(self):
+        import contextlib
+        import io
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = cv.doctor()
+        return rc, buf.getvalue()
+
+    def test_all_checks_pass(self):
+        self.existing = self.accessible = {"/dev/cec0"}
+        self.cards = ["/proc/asound/card0"]
+        self.set_state_file('{"vol": 33, "mute": false}')
+        rc, out = self.run_doctor()
+        self.assertEqual(rc, 0, out)
+        self.assertIn("cec-client installed", out)
+        self.assertIn("vc4-hdmi", out)
+        self.assertIn("RUNNING", out)
+        self.assertIn("vol=33", out)
+        self.assertIn("50.0 C", out)
+        self.assertIn("all checks passed", out)
+
+    def test_alternative_adapter_is_the_one_access_checked(self):
+        os.environ["CEC_ADAPTER"] = "/dev/cecX"
+        self.existing = {"/dev/cec0"}
+        self.accessible = {"/dev/cec0"}          # the /dev/cecX path itself is not accessible
+        self.cards = ["/proc/asound/card0"]
+        self.set_state_file('{"vol": 33, "mute": false}')
+        rc, out = self.run_doctor()
+        self.assertEqual(rc, 1)
+        self.assertIn("but /dev/cec0 exists", out)
+        self.assertNotIn("not readable/writable", out)
+        self.assertIn("1 issue(s) found", out)
+
+    def test_everything_broken_counts_each_issue(self):
+        self.which_ok = False
+        self.temp_text = None
+        self.set_state_file("{corrupt")
+        rc, out = self.run_doctor()
+        self.assertEqual(rc, 1)
+        self.assertIn("no CEC adapter found", out)
+        self.assertIn("cec-client not installed", out)
+        self.assertIn("no ALSA cards", out)
+        self.assertIn("could not read", out)     # temperature: reported, not counted
+        self.assertIn("5 issue(s) found", out)   # adapter, access, cec-client, ALSA, state file
+
+    def test_hot_temperature_is_an_issue(self):
+        self.existing = self.accessible = {"/dev/cec0"}
+        self.cards = ["/proc/asound/card0"]
+        self.temp_text = "76000"
+        self.set_state_file('{"vol": 33, "mute": false}')
+        rc, out = self.run_doctor()
+        self.assertEqual(rc, 1)
+        self.assertIn("76.0 C", out)
+        self.assertIn("above throttle threshold", out)
+        self.assertIn("1 issue(s) found", out)
+
+
 if __name__ == "__main__":
     unittest.main()

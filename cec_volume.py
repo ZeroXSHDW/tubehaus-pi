@@ -375,7 +375,7 @@ def toggle_mute():
 def set_action(a, quality=None):
     global action
     with lock:
-        if quality:
+        if quality is not None:
             action = {"action": a, "quality": quality}
         else:
             action = a
@@ -774,6 +774,17 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:
                 data = {}
             if path == "/volume/set":
+                if isinstance(data, dict) and "vol" in data:
+                    try:
+                        int(data["vol"])
+                    except (TypeError, ValueError):
+                        body_out = json.dumps({"error": "invalid vol"}).encode()
+                        self.send_response(400)
+                        self.send_header("Content-Type", "application/json")
+                        self._cors()
+                        self.end_headers()
+                        self.wfile.write(body_out)
+                        return
                 new_vol = vol
                 new_mute = mute
                 vol_changed = False
@@ -1079,7 +1090,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/cec/keymap/get":
                 with lock:
                     full = {}
-                    full.update({hex(k): v for k, v in DEFAULT_KEY_MAP.items()})
+                    full.update({hex(int(k, 0)): v for k, v in DEFAULT_KEY_MAP.items()})
                     full.update({hex(k): v for k, v in KEY_MAP.items()})
                     full.update({hex(k): v for k, v in user_keymap.items()})
                 body_out = json.dumps({"ok": True, "keymap": full}).encode()
@@ -1349,6 +1360,7 @@ def doctor():
                 break
         if found:
             print("  WARNING: %s not found, but %s exists" % (adapter, found))
+            adapter = found
             issues += 1
         else:
             print("  ERROR: no CEC adapter found at %s or common paths" % adapter)
@@ -1379,16 +1391,18 @@ def doctor():
     else:
         for card in sorted(cards):
             try:
-                name = open(card + "/id").read().strip()
+                with open(card + "/id") as fh:
+                    name = fh.read().strip()
             except Exception:
                 name = card.split("/")[-1]
             pcm = card + "/pcm0p/sub0/status"
             state = "unknown"
             try:
-                for line in open(pcm):
-                    if line.startswith("state:"):
-                        state = line.split(":")[1].strip()
-                        break
+                with open(pcm) as fh:
+                    for line in fh:
+                        if line.startswith("state:"):
+                            state = line.split(":")[1].strip()
+                            break
             except Exception:
                 pass
             print("  %s: %s (PCM: %s)" % (name, card, state))

@@ -6895,5 +6895,288 @@ class HandlerDelete(unittest.TestCase):
         self.assertEqual(self.saved_playlists, [])
 
 
+class PipeResume(unittest.TestCase):
+    class Resp:
+        def __init__(self, chunks):
+            self.chunks = list(chunks)
+            self.closed = False
+
+        def read(self, n=-1):
+            out = self.chunks.pop(0) if self.chunks else b""
+            if isinstance(out, Exception):
+                raise out
+            return out
+
+        def close(self):
+            self.closed = True
+
+    class Req:
+        full_url = "https://rr1.googlevideo.com/videoplayback?id=x"
+
+        def header_items(self):
+            return [("User-Agent", "UA"), ("Range", "bytes=0-")]
+
+    class Fake:
+        def __init__(self, fail_write=False):
+            import io as _io
+            self.path = "/companion/videoplayback?id=x"
+            self.wfile = _FailingWfile() if fail_write else _io.BytesIO()
+            self.close_connection = False
+            self.code, self.hdrs = None, {}
+
+        def send_response(self, code):
+            self.code = code
+
+        def send_header(self, k, v):
+            self.hdrs[k] = v
+
+        def end_headers(self):
+            pass
+
+    def setUp(self):
+        self.saved_gv_fetch = ts.gv_fetch
+        self.addCleanup(lambda: setattr(ts, "gv_fetch", self.saved_gv_fetch))
+        self.gv_calls, self.resume_resps = [], []
+
+        def fake_gv_fetch(url, headers, timeout):
+            self.gv_calls.append((url, headers, timeout))
+            return self.resume_resps.pop(0)
+        ts.gv_fetch = fake_gv_fetch
+
+    def run_pipe(self, fake, resp, hdrs):
+        return ts.H._pipe_resume(fake, self.Req(), resp, 200, hdrs, ts.time.time())
+
+    def test_complete_body_is_copied_without_resuming(self):
+        f = self.Fake()
+        self.run_pipe(f, self.Resp([b"01234", b"56789", b""]), {"Content-Length": "10", "Content-Type": "video/mp4"})
+        self.assertEqual(f.wfile.getvalue(), b"0123456789")
+        self.assertEqual((f.code, f.hdrs["Content-Length"]), (200, "10"))
+        self.assertFalse(f.close_connection)
+        self.assertEqual(self.gv_calls, [])
+
+    def test_cut_body_resumes_with_a_range_request(self):
+        f = self.Fake()
+        self.resume_resps = [self.Resp([b"56789", b""])]
+        self.run_pipe(f, self.Resp([b"01234", b""]), {"Content-Length": "10"})
+        self.assertEqual(f.wfile.getvalue(), b"0123456789")
+        self.assertEqual(len(self.gv_calls), 1)
+        url, headers, timeout = self.gv_calls[0]
+        self.assertEqual(url, self.Req.full_url)
+        self.assertEqual(headers["Range"], "bytes=5-")      # resume from what the client got
+        ua = next(v for k, v in headers.items() if k.lower() == "user-agent")
+        self.assertEqual(ua, "UA")                          # other headers preserved
+        self.assertEqual(timeout, 30)
+
+    def test_read_exception_is_treated_as_a_cut_and_resumed(self):
+        f = self.Fake()
+        self.resume_resps = [self.Resp([b"56789"])]
+        self.run_pipe(f, self.Resp([b"01234", OSError("cut")]), {"Content-Length": "10"})
+        self.assertEqual(f.wfile.getvalue(), b"0123456789")
+        self.assertEqual(len(self.gv_calls), 1)
+
+    def test_zero_byte_cut_gives_up_after_one_resume(self):
+        f = self.Fake()
+        self.resume_resps = [self.Resp([b""])]
+        self.run_pipe(f, self.Resp([b""]), {"Content-Length": "10"})
+        self.assertEqual(f.wfile.getvalue(), b"")
+        self.assertEqual(len(self.gv_calls), 1)              # one try, not eight
+
+    def test_client_going_away_closes_the_upstream_response(self):
+        f = self.Fake(fail_write=True)
+        resp = self.Resp([b"01234"])
+        self.run_pipe(f, resp, {"Content-Length": "10"})
+        self.assertTrue(resp.closed)
+        self.assertEqual(self.gv_calls, [])
+
+    def test_unknown_length_is_sent_close_delimited(self):
+        f = self.Fake()
+        self.run_pipe(f, self.Resp([b"abc", b""]), {"Content-Type": "video/mp4"})
+        self.assertEqual(f.wfile.getvalue(), b"abc")
+        self.assertEqual(f.hdrs["Connection"], "close")
+        self.assertTrue(f.close_connection)
+        self.assertEqual(self.gv_calls, [])
+
+
+class _FailingWfile:
+    def write(self, data):
+        raise ConnectionResetError("client gone")
+
+    def flush(self):
+        pass
+
+
+class HandlerPostPlaylistDevices(unittest.TestCase):
+    VID_A, VID_B, VID_C = "aaaaaaaaaaa", "bbbbbbbbbbb", "ccccccccccc"
+
+    class Fake:
+        def __init__(self, path, body):
+            import io as _io
+            self.path, self.command = path, "POST"
+            self.headers = {"Content-Length": str(len(body))}
+            self.rfile = _io.BytesIO(body)
+            self.wfile = _io.BytesIO()
+            self.client_address = ("127.0.0.1", 1234)
+            self.close_connection = False
+            self.code, self.hdrs, self.sent = None, {}, None
+
+        def qs(self):
+            return {k: v[0] for k, v in ts.urllib.parse.parse_qs(ts.urllib.parse.urlsplit(self.path).query).items()}
+
+        def client_ip(self):
+            return "127.0.0.1"
+
+        def cookie_user(self):
+            return ts.H.cookie_user(self)
+
+        def basic_guard(self, p):
+            return False
+
+        def cross_site(self, p):
+            return False
+
+        def needs_sign_in(self, p):
+            return False
+
+        def over_limit(self, p):
+            return False
+
+        def send(self, code, obj):
+            self.sent = (code, obj)
+            return ts.H.send(self, code, obj)
+
+        def send_response(self, code):
+            self.code = code
+
+        def send_header(self, k, v):
+            self.hdrs[k] = v
+
+        def end_headers(self):
+            pass
+
+    def setUp(self):
+        self.saved = (ts.ACCOUNTS, ts._playlist_load, ts._playlist_save, ts._playlist_broadcast,
+                      ts._playlist_enrich, ts._pairing_code_create, ts._pairing_code_consume,
+                      ts._device_register, ts._device_heartbeat, ts._device_list)
+        self.addCleanup(self.restore)
+        ts.ACCOUNTS = False
+        self.playlist = []
+        self.saved_playlists, self.broadcasts = [], []
+        self.pair_calls, self.consume_calls, self.register_calls, self.heartbeat_calls = [], [], [], []
+        self.consume_out = None
+        ts._playlist_load = lambda: self.playlist
+        ts._playlist_save = lambda items: (self.saved_playlists.append(list(items)), setattr(self, "playlist", list(items)))[0]
+        ts._playlist_broadcast = lambda *a: self.broadcasts.append(a)
+        ts._playlist_enrich = lambda items: [{"videoId": v} for v in items]
+        ts._pairing_code_create = lambda *a: (self.pair_calls.append(a), "ABC123")[1]
+        ts._pairing_code_consume = lambda code: (self.consume_calls.append(code), self.consume_out)[1]
+        ts._device_register = lambda *a: self.register_calls.append(a)
+        ts._device_heartbeat = lambda did: self.heartbeat_calls.append(did)
+        ts._device_list = lambda: [{"deviceId": "d1"}]
+
+    def restore(self):
+        (ts.ACCOUNTS, ts._playlist_load, ts._playlist_save, ts._playlist_broadcast, ts._playlist_enrich,
+         ts._pairing_code_create, ts._pairing_code_consume, ts._device_register,
+         ts._device_heartbeat, ts._device_list) = self.saved
+
+    def post(self, path, obj):
+        f = self.Fake(path, json.dumps(obj).encode())
+        ts.H.do_POST(f)
+        return f
+
+    def test_playlist_add_appends_saves_and_broadcasts(self):
+        f = self.post("/api/p/api/playlist", {"videoId": self.VID_A})
+        self.assertEqual(f.sent, (200, {"items": [self.VID_A], "added": self.VID_A}))
+        self.assertEqual(self.saved_playlists, [[self.VID_A]])
+        self.assertEqual(self.broadcasts[0][0], "add")
+        self.assertEqual(self.broadcasts[0][1]["enriched"], [{"videoId": self.VID_A}])
+
+    def test_playlist_add_duplicate_does_not_resave(self):
+        self.playlist = [self.VID_A]
+        f = self.post("/api/p/api/playlist", {"videoId": self.VID_A})
+        self.assertEqual(f.sent, (200, {"items": [self.VID_A], "added": self.VID_A}))
+        self.assertEqual(self.saved_playlists, [])
+        self.assertEqual(len(self.broadcasts), 1)
+
+    def test_playlist_add_validates_the_id_and_honours_insert_at(self):
+        f = self.post("/api/p/api/playlist", {"videoId": "bad"})
+        self.assertEqual(f.sent, (400, {"error": "Invalid video ID"}))
+        self.assertEqual(self.saved_playlists, [])
+        self.assertEqual(self.broadcasts, [])
+        self.playlist = [self.VID_B]
+        f = self.post("/api/p/api/playlist", {"videoId": self.VID_A, "insertAt": 0})
+        self.assertEqual(f.sent[1]["items"], [self.VID_A, self.VID_B])
+        self.playlist = [self.VID_B]
+        f = self.post("/api/p/api/playlist", {"videoId": self.VID_A, "insertAt": "soon"})
+        self.assertEqual(f.sent[1]["items"], [self.VID_B, self.VID_A])     # unparsable index appends
+
+    def test_playlist_remove_actually_removes(self):
+        self.playlist = [self.VID_A, self.VID_B]
+        f = self.post("/api/p/api/playlist", {"action": "remove", "videoId": self.VID_A})
+        self.assertEqual(f.sent, (200, {"items": [self.VID_B], "removed": self.VID_A}))
+        self.assertEqual(self.saved_playlists, [[self.VID_B]])
+        self.assertEqual(self.broadcasts[0][0], "add")     # the event the frontend re-renders on
+        self.assertEqual(self.broadcasts[0][1]["enriched"], [{"videoId": self.VID_B}])
+        f = self.post("/api/p/api/playlist", {"action": "remove", "videoId": "bad"})
+        self.assertEqual(f.sent[0], 400)
+        self.assertEqual(len(self.saved_playlists), 1)
+
+    def test_playlist_clear(self):
+        self.playlist = [self.VID_A]
+        f = self.post("/api/p/api/playlist", {"action": "clear"})
+        self.assertEqual(f.sent, (200, {"items": [], "cleared": True}))
+        self.assertEqual(self.saved_playlists, [[]])
+        self.assertEqual(self.broadcasts, [("clear", {"items": [], "enriched": []})])
+
+    def test_playlist_control_actions(self):
+        f = self.post("/api/p/api/playlist/control", {"action": "toggle"})
+        self.assertEqual(f.sent, (200, {"ok": True, "control": {"action": "toggle"}}))
+        self.assertEqual(self.broadcasts, [("control", {"action": "toggle"})])
+        f = self.post("/api/p/api/playlist/control", {"action": "seek", "t": 42.9})
+        self.assertEqual(f.sent[1]["control"], {"action": "seek", "t": 42})
+        f = self.post("/api/p/api/playlist/control", {"action": "seek", "t": -5})
+        self.assertEqual(f.sent[1]["control"]["t"], 0)
+        f = self.post("/api/p/api/playlist/control", {"action": "volume", "level": 1.5})
+        self.assertEqual(f.sent[1]["control"], {"action": "volume", "level": 1.0})
+        f = self.post("/api/p/api/playlist/control", {"action": "playIndex", "index": -3})
+        self.assertEqual(f.sent[1]["control"], {"action": "playIndex", "index": 0})
+        for bad in ({"action": "bogus"}, {"action": "seek", "t": "soon"},
+                    {"action": "volume", "level": "loud"}, {"action": "playIndex"}):
+            self.broadcasts.clear()
+            f = self.post("/api/p/api/playlist/control", bad)
+            self.assertEqual(f.sent[0], 400, bad)
+            self.assertEqual(self.broadcasts, [], bad)
+
+    def test_playlist_reorder(self):
+        self.playlist = [self.VID_A, self.VID_B, self.VID_C]
+        f = self.post("/api/p/api/playlist/reorder", {"from": 0, "to": 2})
+        self.assertEqual(f.sent, (200, {"items": [self.VID_B, self.VID_C, self.VID_A]}))
+        self.assertEqual(self.saved_playlists, [[self.VID_B, self.VID_C, self.VID_A]])
+        self.assertEqual(self.broadcasts[0][0], "reorder")
+        f = self.post("/api/p/api/playlist/reorder", {"from": 99, "to": 0})
+        self.assertEqual(f.sent, (400, {"error": "Index out of range"}))
+        f = self.post("/api/p/api/playlist/reorder", {"from": "x", "to": 0})
+        self.assertEqual(f.sent, (400, {"error": "Invalid indices"}))
+        self.assertEqual(len(self.saved_playlists), 1)
+
+    def test_devices_pair_claim_heartbeat(self):
+        f = self.post("/api/p/api/devices/pair", {})
+        self.assertEqual(f.sent, (400, {"error": "deviceId required"}))
+        f = self.post("/api/p/api/devices/pair", {"deviceId": "dev1"})
+        self.assertEqual(self.pair_calls, [("dev1", "Unknown Device", "phone")])
+        self.assertEqual(f.sent, (200, {"code": "ABC123", "expiresIn": ts.PAIRING_CODE_TTL}))
+        f = self.post("/api/p/api/devices/claim", {"code": "xyz"})
+        self.assertEqual(self.consume_calls, ["XYZ"])          # codes are upper-cased
+        self.assertEqual(f.sent, (400, {"error": "Invalid or expired code"}))
+        self.consume_out = {"deviceId": "dev1", "name": "Phone", "type": "phone"}
+        f = self.post("/api/p/api/devices/claim", {"code": "abc123"})
+        self.assertEqual(self.register_calls, [("dev1", "Phone", "phone")])
+        self.assertEqual(f.sent, (200, {"deviceId": "dev1", "name": "Phone"}))
+        f = self.post("/api/p/api/devices/heartbeat", {})
+        self.assertEqual(f.sent, (400, {"error": "deviceId required"}))
+        f = self.post("/api/p/api/devices/heartbeat", {"deviceId": "dev1"})
+        self.assertEqual(self.heartbeat_calls, ["dev1"])
+        self.assertEqual(f.sent, (200, {"ok": True}))
+
+
 if __name__ == "__main__":
     unittest.main()
