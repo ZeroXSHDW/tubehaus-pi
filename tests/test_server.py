@@ -4027,5 +4027,221 @@ class MusicSearch(unittest.TestCase):
         self.assertEqual(got, {"artists": [], "albums": [], "songs": []})
 
 
+class VisitorAndWall(unittest.TestCase):
+    def setUp(self):
+        self.old_vis, self.old_rerolls = dict(ts._vis), list(ts._vis_rerolls)
+        self.old_wall = dict(ts.BOT_WALL)
+        self.visitor_file = ts.ENG_VISITOR
+        self.old_bytes = open(self.visitor_file, "rb").read() if os.path.exists(self.visitor_file) else None
+
+    def tearDown(self):
+        ts._vis.clear(); ts._vis.update(self.old_vis)
+        ts._vis_rerolls[:] = self.old_rerolls
+        ts.BOT_WALL.clear(); ts.BOT_WALL.update(self.old_wall)
+        if self.old_bytes is None:
+            if os.path.exists(self.visitor_file):
+                os.remove(self.visitor_file)
+        else:
+            open(self.visitor_file, "wb").write(self.old_bytes)
+
+    def boom(self, *a, **k):
+        raise AssertionError("must not fetch")
+
+    def test_bot_walled_window(self):
+        ts.BOT_WALL.update(until=ts.time.time() + 60, n=1)
+        self.assertTrue(ts.bot_walled())
+        ts.BOT_WALL.update(until=ts.time.time() - 1, n=1)
+        self.assertFalse(ts.bot_walled())
+
+    def test_visitor_memory_then_saved_then_fresh(self):
+        orig_fetch = ts._eng_fetch_visitor
+        ts._eng_fetch_visitor = self.boom
+        try:
+            ts._vis["v"] = "preset"
+            self.assertEqual(ts.eng_visitor(), "preset")
+            ts._vis["v"] = None
+            json.dump({"visitorData": "saved-v", "at": ts.time.time()}, open(self.visitor_file, "w"))
+            self.assertEqual(ts.eng_visitor(), "saved-v")
+            ts._vis["v"] = None
+            json.dump({"visitorData": "stale-v", "at": ts.time.time() - 8 * 86400}, open(self.visitor_file, "w"))
+            ts._eng_fetch_visitor = lambda: "fresh-v"
+            self.assertEqual(ts.eng_visitor(), "fresh-v")
+        finally:
+            ts._eng_fetch_visitor = orig_fetch
+
+    def test_reroll_capped_twice_per_six_hours(self):
+        orig_fetch = ts._eng_fetch_visitor
+        calls = []
+        def fetch():
+            calls.append(1)
+            return f"v{len(calls)}"
+        ts._eng_fetch_visitor = fetch
+        ts._vis_rerolls[:] = []
+        try:
+            self.assertTrue(ts.eng_reroll())
+            self.assertTrue(ts.eng_reroll())
+            self.assertFalse(ts.eng_reroll())                  # third within six hours refused
+            self.assertEqual(len(calls), 2)
+            self.assertEqual(ts._vis["v"], "v2")
+            ts._vis_rerolls[:] = [ts.time.time() - 7 * 3600] * 2
+            self.assertTrue(ts.eng_reroll())                   # old rerolls pruned
+            ts._eng_fetch_visitor = lambda: None
+            ts._vis_rerolls[:] = []
+            self.assertFalse(ts.eng_reroll())                  # a failed fetch consumes nothing
+            self.assertEqual(ts._vis_rerolls, [])
+        finally:
+            ts._eng_fetch_visitor = orig_fetch
+
+
+class MusicPages(unittest.TestCase):
+    UC = "UC" + "a" * 22
+
+    def row(self, vid="dQw4w9WgXcQ", title="Song One", artist="The Artist", secs="3:33"):
+        return {"musicResponsiveListItemRenderer": {
+            "playlistItemData": {"videoId": vid},
+            "flexColumns": [
+                {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": title}]}}},
+                {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [
+                    {"text": artist, "navigationEndpoint": {"browseEndpoint": {"browseId": self.UC}}}]}}}],
+            "fixedColumns": [{"musicResponsiveListItemFixedColumnRenderer": {"text": {"runs": [{"text": secs}]}}}],
+            "thumbnail": {"musicThumbnailRenderer": {"thumbnail": {"thumbnails": [
+                {"url": "https://lh3.googleusercontent.com/x", "width": 100, "height": 100}]}}}}}
+
+    def stub_call(self, fn):
+        orig = ts.yt_call
+        ts.yt_call = fn
+        self.addCleanup(lambda: setattr(ts, "yt_call", orig))
+
+    def test_album_header_and_songs(self):
+        header = {"musicResponsiveHeaderRenderer": {
+            "title": {"runs": [{"text": "The Album"}]},
+            "subtitle": {"runs": [{"text": "Album"}]},
+            "secondSubtitle": {"runs": [{"text": "2020 • 10 songs"}]},
+            "straplineTextOne": {"runs": [{"text": "The Artist", "navigationEndpoint": {"browseEndpoint": {"browseId": self.UC}}}]},
+            "thumbnail": {"croppedSquareThumbnailRenderer": {"thumbnail": {"thumbnails": [
+                {"url": "https://lh3.googleusercontent.com/art", "width": 100, "height": 100}]}}}}}
+        browse = dict(header)
+        browse["contents"] = [self.row(), self.row(vid="bad"), self.row(vid="abc123XYZ_-", title="Song Two", artist="")]
+        self.stub_call(lambda *a, **k: browse)
+        got = ts.music_album("MPREb12345678", "en", "US")
+        self.assertEqual((got["title"], got["artist"], got["artistId"]), ("The Album", "The Artist", self.UC))
+        self.assertEqual([(s["id"], s["album"], s["len"]) for s in got["songs"]],
+                         [("dQw4w9WgXcQ", "The Album", 213), ("abc123XYZ_-", "The Album", 213)])
+        self.assertEqual(got["songs"][1]["artist"], "The Artist")      # filled from the header
+
+    def test_artist_shelves_songs_and_fallback(self):
+        two_row = {"navigationEndpoint": {"browseEndpoint": {"browseId": "MPREb12345678",
+                     "browseEndpointContextSupportedConfigs": {"browseEndpointContextMusicConfig": {"pageType": "MUSIC_PAGE_TYPE_ALBUM"}}}},
+                   "title": {"runs": [{"text": "The Album"}]}, "subtitle": {"runs": [{"text": "2020"}]},
+                   "thumbnailRenderer": {"musicThumbnailRenderer": {"thumbnail": {"thumbnails": [
+                       {"url": "https://i.ytimg.com/a.jpg", "width": 60, "height": 60}]}}}}
+        d = {"header": {"musicImmersiveHeaderRenderer": {"title": {"runs": [{"text": "The Artist"}]},
+                                                        "monthlyListenerCount": {"runs": [{"text": "1M"}]}}},
+             "contents": [
+                 {"musicCarouselShelfRenderer": {"header": {"musicCarouselShelfBasicHeaderRenderer": {"title": {"runs": [{"text": "Albums"}]}}},
+                                                  "contents": [{"musicTwoRowItemRenderer": two_row}]}},
+                 {"musicShelfRenderer": {"contents": [self.row(artist="")]}}]}
+        self.stub_call(lambda *a, **k: d)
+        got = ts.music_artist(self.UC, "en", "US")
+        self.assertEqual(got["name"], "The Artist")
+        self.assertEqual(got["audience"], "1M")
+        self.assertEqual(got["songs"][0]["artist"], "The Artist")
+        self.assertEqual(got["shelves"][0]["title"], "Albums")
+        self.assertEqual(got["shelves"][0]["items"][0]["kind"], "album")
+        # no Top songs shelf: fall back to a name search
+        d2 = {"header": {"musicImmersiveHeaderRenderer": {"title": {"runs": [{"text": "The Artist"}]}}}, "contents": []}
+        self.stub_call(lambda *a, **k: d2)
+        orig_songs = ts.music_songs_for
+        ts.music_songs_for = lambda q, hl, region: [{"id": "dQw4w9WgXcQ"}] * 15
+        self.addCleanup(lambda: setattr(ts, "music_songs_for", orig_songs))
+        got2 = ts.music_artist(self.UC, "en", "US")
+        self.assertEqual(len(got2["songs"]), 12)
+
+    def test_mix_skips_live_and_bad_items(self):
+        def panel(vid, title, length=None):
+            p = {"videoId": vid, "title": {"runs": [{"text": title}]},
+                 "shortBylineText": {"runs": [{"text": "Chan", "navigationEndpoint": {"browseEndpoint": {"browseId": self.UC}}}]}}
+            if length:
+                p["lengthText"] = length
+            return {"playlistPanelVideoRenderer": p}
+        d = {"contents": {"twoColumnWatchNextResults": {"playlist": {"playlist": {"contents": [
+            panel("dQw4w9WgXcQ", "One", "3:00"), panel("abc123XYZ_-", "Live"), panel("bad", "Bad", "2:00")]}}}}}
+        self.stub_call(lambda *a, **k: d)
+        got = ts.music_mix("RDabc", "dQw4w9WgXcQ", "en", "US")
+        self.assertEqual([(s["id"], s["len"], s["artist"]) for s in got], [("dQw4w9WgXcQ", 180, "Chan")])
+
+
+class MusicLyrics(unittest.TestCase):
+    def stub_lrclib(self, found):
+        import types
+        class R:
+            def read(self, n=-1):
+                return json.dumps(found).encode()
+            def __enter__(self):
+                return self
+            def __exit__(self, *a):
+                return False
+        orig = ts.urllib.request.urlopen
+        ts.urllib.request.urlopen = lambda req, timeout=None: R()
+        self.addCleanup(lambda: setattr(ts.urllib.request, "urlopen", orig))
+
+    def test_synced_pick_for_this_recording(self):
+        self.stub_lrclib([{"trackName": "Song Title", "artistName": "Artist", "duration": 210,
+                           "instrumental": False, "syncedLyrics": "[00:01.00]hello\n[00:02.50]world", "plainLyrics": ""}])
+        got = ts.music_lyrics("Artist - Song Title", "Artist", 210)
+        self.assertEqual(got, {"synced": True, "lines": [[1000, "hello"], [2500, "world"]], "len": 210})
+
+    def test_plain_fallback_and_instrumental_skip(self):
+        self.stub_lrclib([
+            {"trackName": "Song Title", "duration": 210, "instrumental": True, "plainLyrics": "instrumental words"},
+            {"trackName": "Song Title", "duration": 211, "instrumental": False, "syncedLyrics": "", "plainLyrics": "plain one\nplain two"}])
+        got = ts.music_lyrics("Artist - Song Title", "Artist", 210)
+        self.assertEqual(got, {"synced": False, "lines": [[0, "plain one"], [0, "plain two"]]})
+
+    def test_nothing_found(self):
+        self.stub_lrclib([])
+        self.assertEqual(ts.music_lyrics("Artist - Song Title", "Artist", 210), {"synced": False, "lines": []})
+
+
+class YtFeedChannelPage(unittest.TestCase):
+    CID = "UC" + "c" * 22
+
+    def tearDown(self):
+        with ts.load_lk:
+            ts.yt_feed["items"].pop(self.CID, None)
+
+    def test_keeps_known_date_and_views_for_unreadable_ones(self):
+        orig_inv = ts._inv
+        now = int(ts.time.time())
+        with ts.load_lk:
+            ts.yt_feed["items"][self.CID] = [{"id": "knownvideo1", "published": now - 100000, "views": 555}]
+        payload = {"videos": [
+            {"videoId": "knownvideo1", "title": "Known", "published": now - 5, "viewCount": 0, "lengthSeconds": 100},
+            {"videoId": "newvideo123", "title": "New", "published": now - 5, "viewCount": None, "lengthSeconds": 50},
+            {"videoId": "oldvideo123", "title": "Old", "published": now - 50000, "viewCount": 42, "lengthSeconds": 70},
+            {"title": "no id", "published": now, "viewCount": 1},
+        ]}
+        ts._inv = lambda path, timeout=20: json.dumps(payload)
+        try:
+            got = ts.yt_feed_channel_page(self.CID)
+        finally:
+            ts._inv = orig_inv
+        by_id = {v["id"]: v for v in got}
+        self.assertEqual((by_id["knownvideo1"]["published"], by_id["knownvideo1"]["views"]), (now - 100000, 555))
+        self.assertEqual(by_id["newvideo123"]["published"], now)      # channel known, so unreadable date means new
+        self.assertEqual((by_id["oldvideo123"]["published"], by_id["oldvideo123"]["views"]), (now - 50000, 42))
+        self.assertNotIn("no id", by_id)
+
+    def test_engine_failure_is_none(self):
+        orig_inv = ts._inv
+        def boom(path, timeout=20):
+            raise RuntimeError("down")
+        ts._inv = boom
+        try:
+            self.assertIsNone(ts.yt_feed_channel_page(self.CID))
+        finally:
+            ts._inv = orig_inv
+
+
 if __name__ == "__main__":
     unittest.main()
