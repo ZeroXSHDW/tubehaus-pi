@@ -3662,5 +3662,185 @@ class HtmlEscape(unittest.TestCase):
         self.assertEqual(ts.html_escape("plain"), "plain")
 
 
+class WarpIp(unittest.TestCase):
+    def stub(self, body=None, boom=False):
+        class R:
+            def read(self):
+                return body.encode()
+        class FakeYT:
+            def open(self, url, timeout=None):
+                if boom:
+                    raise OSError("down")
+                return R()
+        return FakeYT()
+
+    def test_parses_trace_and_tolerates_garbage(self):
+        orig = ts.YT
+        try:
+            ts.YT = self.stub("fl=1\nip=203.0.113.7\nts=1\n")
+            self.assertEqual(ts.warp_ip(), "203.0.113.7")
+            ts.YT = self.stub("fl=1\nloc=KR\n")
+            self.assertEqual(ts.warp_ip(), "?")
+            ts.YT = self.stub(boom=True)
+            self.assertEqual(ts.warp_ip(), "?")
+        finally:
+            ts.YT = orig
+
+
+class EngKidsTv(unittest.TestCase):
+    def setUp(self):
+        self.orig_call, self.orig_ready, self.orig_ejs = ts.it_call, ts._ejs_ready, dict(ts._ejs)
+        self.orig_run = ts._ejs_run
+
+    def tearDown(self):
+        ts.it_call, ts._ejs_ready, ts._ejs_run = self.orig_call, self.orig_ready, self.orig_run
+        ts._ejs.clear()
+        ts._ejs.update(self.orig_ejs)
+
+    def ok_answer(self, **kw):
+        d = {"playabilityStatus": {"status": "OK"},
+             "streamingData": {"adaptiveFormats": [{"itag": 137, "url": "https://x/v?n=abc&itag=137"}],
+                               "formats": []}}
+        d.update(kw)
+        return d
+
+    def test_kids_requires_ok_and_a_url(self):
+        ts.it_call = lambda *a, **k: self.ok_answer()
+        self.assertIsNotNone(ts.eng_kids("dQw4w9WgXcQ"))
+        ts.it_call = lambda *a, **k: {"playabilityStatus": {"status": "LOGIN_REQUIRED"}}
+        self.assertIsNone(ts.eng_kids("dQw4w9WgXcQ"))
+        ts.it_call = lambda *a, **k: {"playabilityStatus": {"status": "OK"}, "streamingData": {"adaptiveFormats": [{"itag": 1}]}}
+        self.assertIsNone(ts.eng_kids("dQw4w9WgXcQ"))
+
+    def test_tv_plain_urls_pass_and_ciphers_get_solved(self):
+        ts._ejs_ready = lambda: 4242
+        d = self.ok_answer()
+        d["streamingData"]["adaptiveFormats"] = [{"itag": 137, "url": "https://x/v?itag=137"}]
+        ts.it_call = lambda *a, **k: d
+        self.assertIs(ts.eng_tv("dQw4w9WgXcQ"), d)
+        ciphered = self.ok_answer()
+        ciphered["streamingData"]["adaptiveFormats"] = [
+            {"itag": 137, "signatureCipher": "s=THE_SIG&sp=signature&url=https%3A%2F%2Fx%2Fv%3Fitag%3D137"}]
+        ts.it_call = lambda *a, **k: ciphered
+        ts._ejs_run = lambda kind, payload, pre: json.dumps({"responses": [{"data": {"THE_SIG": "SIG42"}}]})
+        got = ts.eng_tv("dQw4w9WgXcQ")
+        f = got["streamingData"]["adaptiveFormats"][0]
+        self.assertIn("signature=SIG42", f["url"])
+        self.assertNotIn("signatureCipher", f)
+
+    def test_tv_without_signature_timestamp_gives_up(self):
+        ts._ejs_ready = lambda: 0
+        ts.it_call = lambda *a, **k: (_ for _ in ()).throw(AssertionError("must not call"))
+        self.assertIsNone(ts.eng_tv("dQw4w9WgXcQ"))
+        ts._ejs_ready = lambda: 4242
+        ts.it_call = lambda *a, **k: {"playabilityStatus": {"status": "ERROR"}}
+        self.assertIsNone(ts.eng_tv("dQw4w9WgXcQ"))
+
+
+class EngComments(unittest.TestCase):
+    VID = "dQw4w9WgXcQ"
+
+    def page(self):
+        uc = "UC" + "a" * 22
+        return {"frameworkUpdates": {"entityBatchUpdate": {"mutations": [
+                    {"payload": {"commentEntityPayload": {
+                        "author": {"channelId": uc, "displayName": "Ann", "isVerified": True},
+                        "toolbar": {"replyCount": "3", "likeCountNotliked": "1.2K"},
+                        "properties": {"commentId": "c1", "publishedTime": "2 days ago",
+                                       "content": {"content": "Hello <b>world</b>\nline2"}}}}}]}},
+                "onResponseReceivedEndpoints": [{"appendContinuationItemsAction": {"continuationItems": [
+                    {"commentThreadRenderer": {"commentViewModel": {"commentViewModel": {"commentId": "c1"}}}},
+                    {"continuationItemRenderer": {"continuationEndpoint": {"continuationCommand": {"token": "NEXTOK"}}}}]}}]}
+
+    def stub_call(self, fn):
+        orig = ts.it_call
+        ts.it_call = fn
+        self.addCleanup(lambda: setattr(ts, "it_call", orig))
+
+    def test_continuation_page(self):
+        self.stub_call(lambda *a, **k: self.page())
+        out = ts.eng_comments(self.VID, {"continuation": "tok"}, "en", "US")
+        self.assertEqual(out["continuation"], "NEXTOK")
+        c = out["comments"][0]
+        self.assertEqual((c["author"], c["authorId"], c["likeCount"], c["isPinned"]), ("Ann", "UC" + "a" * 22, 1200, False))
+        self.assertEqual(c["contentHtml"], "Hello &lt;b&gt;world&lt;/b&gt;<br>line2")
+
+    def test_first_page_via_built_token(self):
+        seen = {}
+        def fake(endpoint, body, **kw):
+            seen.update(body)
+            return self.page()
+        self.stub_call(fake)
+        out = ts.eng_comments(self.VID, {}, "en", "US")
+        self.assertEqual(len(out["comments"]), 1)
+        self.assertTrue(seen["continuation"])            # the locally built token was used
+
+    def test_comments_turned_off_is_404(self):
+        def fake(endpoint, body, **kw):
+            if "continuation" in body and body["continuation"] == ts._comments_token(self.VID, False):
+                raise ts.EngError("nope", 500)
+            return {"engagementPanels": [], "contents": {}}
+        self.stub_call(fake)
+        with self.assertRaises(ts.EngError) as cm:
+            ts.eng_comments(self.VID, {}, "en", "US")
+        self.assertEqual(cm.exception.code, 404)
+
+
+class EngJson(unittest.TestCase):
+    def test_ok_and_error_paths(self):
+        orig = ts.eng_api
+        try:
+            ts.eng_api = lambda path, qs: (200, {"a": "é"})
+            self.assertEqual(ts.eng_json("/api/v1/stats?x=1"), '{"a": "é"}'.encode())
+            ts.eng_api = lambda path, qs: (403, {"error": "denied"})
+            with self.assertRaises(ts.EngError) as cm:
+                ts.eng_json("/api/v1/search")
+            self.assertEqual((cm.exception.code, str(cm.exception)), (403, "denied"))
+        finally:
+            ts.eng_api = orig
+
+
+class MusicApi(unittest.TestCase):
+    def setUp(self):
+        self.old_cache = dict(ts.music_cache)
+        ts.music_cache.clear()
+        self.orig = {k: getattr(ts, k) for k in ("music_search", "music_album", "music_artist", "music_mix", "music_lyrics")}
+
+    def tearDown(self):
+        ts.music_cache.clear()
+        ts.music_cache.update(self.old_cache)
+        for k, v in self.orig.items():
+            setattr(ts, k, v)
+
+    def test_validation(self):
+        self.assertEqual(ts.music_api("/api/p/yt/music/search", {"q": "  "})[0], 400)
+        self.assertEqual(ts.music_api("/api/p/yt/music/album", {"id": "bad"})[0], 400)
+        ts.music_artist = lambda bid, hl, region: {"id": bid}
+        self.assertEqual(ts.music_api("/api/p/yt/music/artist", {"id": "UC" + "a" * 22}),
+                         (200, {"id": "UC" + "a" * 22}))
+        self.assertEqual(ts.music_api("/api/p/yt/music/mix", {"list": "x"})[0], 400)
+        self.assertEqual(ts.music_api("/api/p/yt/music/lyrics", {"v": "bad", "title": "T"})[0], 400)
+        self.assertEqual(ts.music_api("/api/p/yt/music/lyrics", {"v": "dQw4w9WgXcQ"})[0], 400)
+        self.assertEqual(ts.music_api("/api/p/yt/music/nope", {})[0], 404)
+
+    def test_search_route_and_cache(self):
+        calls = []
+        def fake_search(q, hl, region):
+            calls.append(q)
+            return {"songs": [{"id": "dQw4w9WgXcQ"}]}
+        ts.music_search = fake_search
+        code, out = ts.music_api("/api/p/yt/music/search", {"q": "hello", "hl": "KO", "region": "kr"})
+        self.assertEqual(code, 200)
+        self.assertEqual(out["songs"][0]["id"], "dQw4w9WgXcQ")
+        code2, out2 = ts.music_api("/api/p/yt/music/search", {"q": "hello", "hl": "KO", "region": "kr"})
+        self.assertEqual((code2, out2), (200, out))
+        self.assertEqual(calls, ["hello"])               # second answer came from the cache
+
+    def test_album_route_validates_id_shape(self):
+        ts.music_album = lambda bid, hl, region: {"id": bid}
+        code, out = ts.music_api("/api/p/yt/music/album", {"id": "MPREb12345678"})
+        self.assertEqual((code, out), (200, {"id": "MPREb12345678"}))
+
+
 if __name__ == "__main__":
     unittest.main()
