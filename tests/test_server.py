@@ -4243,5 +4243,391 @@ class YtFeedChannelPage(unittest.TestCase):
             ts._inv = orig_inv
 
 
+class GvOpenFetch(unittest.TestCase):
+    def setUp(self):
+        self.orig_conn, self.orig_fetch, self.orig_sabr = ts._gv_conn, ts.gv_fetch, ts.sabr_get
+        self.conns = []
+
+    def tearDown(self):
+        ts._gv_conn, ts.gv_fetch, ts.sabr_get = self.orig_conn, self.orig_fetch, self.orig_sabr
+
+    def fake_conn(self, status=200, body=b"DATA", fail=None):
+        class Resp:
+            reason = "OK"
+            headers = {}
+            will_close = True
+            def __init__(self):
+                self._body = body
+            def read(self, amt=-1):
+                return self._body
+            def isclosed(self):
+                return True
+        class Conn:
+            def __init__(self):
+                self.closed = False
+                self.requests = []
+            def request(self, method, path, headers=None):
+                self.requests.append((method, path, headers))
+                if fail:
+                    raise fail
+            def getresponse(self):
+                r = Resp()
+                r.status = status
+                return r
+            def close(self):
+                self.closed = True
+        c = Conn()
+        self.conns.append(c)
+        return c
+
+    def test_fetch_200_and_headers_pass_through(self):
+        c = self.fake_conn()
+        ts._gv_conn = lambda host, timeout: (c, False)
+        r = ts.gv_fetch("https://rr1.googlevideo.com/videoplayback?itag=140", {"Range": "bytes=0-9"})
+        self.assertEqual(r.read(), b"DATA")
+        self.assertEqual(c.requests[0][1], "/videoplayback?itag=140")
+        self.assertEqual(c.requests[0][2], {"Range": "bytes=0-9"})
+
+    def test_fetch_403_not_retried_500_retried(self):
+        c = self.fake_conn(status=403)
+        ts._gv_conn = lambda host, timeout: (c, False)
+        with self.assertRaises(urllib.error.HTTPError) as cm:
+            ts.gv_fetch("https://rr1.googlevideo.com/x", {})
+        self.assertEqual(cm.exception.code, 403)
+        self.assertEqual(len(c.requests), 1)
+
+        made = []
+        def factory(host, timeout):
+            c = self.fake_conn(status=500)
+            made.append(c)
+            return c, False
+        ts._gv_conn = factory
+        with self.assertRaises(urllib.error.HTTPError) as cm:
+            ts.gv_fetch("https://rr1.googlevideo.com/x", {})
+        self.assertEqual(cm.exception.code, 500)
+        self.assertEqual(len(made), 4)                    # initial try + 3 retries, then give up
+
+    def test_fetch_dns_blip_on_fresh_connection_retries(self):
+        import socket as _socket
+        good = self.fake_conn()
+        seq = [self.fake_conn(fail=_socket.gaierror("dns")), self.fake_conn(fail=_socket.gaierror("dns")), good]
+        ts._gv_conn = lambda host, timeout: (seq.pop(0), False)
+        r = ts.gv_fetch("https://rr1.googlevideo.com/x", {})
+        self.assertEqual(r.read(), b"DATA")
+
+    def test_fetch_redirect_and_non_googlevideo_use_urllib(self):
+        seen = []
+        class FakeYT:
+            def open(self, req, timeout=None):
+                seen.append(req.full_url)
+                return "urllib-marker"
+        orig_yt = ts.YT
+        ts.YT = FakeYT()
+        try:
+            c = self.fake_conn(status=302)
+            ts._gv_conn = lambda host, timeout: (c, False)
+            self.assertEqual(ts.gv_fetch("https://rr1.googlevideo.com/x", {}), "urllib-marker")
+            self.assertTrue(c.closed)
+            ts._gv_conn = lambda *a: (_ for _ in ()).throw(AssertionError("must not tunnel"))
+            self.assertEqual(ts.gv_fetch("https://example.com/x", {}), "urllib-marker")
+        finally:
+            ts.YT = orig_yt
+
+    def test_open_companion_and_sabr_paths(self):
+        seen = {}
+        def fake_fetch(url, headers, timeout=60):
+            seen.update(url=url, headers=headers, timeout=timeout)
+            return "fetched"
+        ts.gv_fetch = fake_fetch
+        got = ts.gv_open("/companion/videoplayback?itag=140&host=rr1.googlevideo.com", rng="bytes=0-9", timeout=7)
+        self.assertEqual(got, "fetched")
+        self.assertEqual(seen["url"], "https://rr1.googlevideo.com/videoplayback?itag=140")
+        self.assertEqual(seen["headers"]["Range"], "bytes=0-9")
+        self.assertEqual(seen["timeout"], 7)
+        with self.assertRaises(ValueError):
+            ts.gv_open("/companion/videoplayback?host=evil.example.com")
+        with self.assertRaises(ValueError):
+            ts.gv_open("http://rr1.googlevideo.com/x")
+
+        ts.sabr_get = lambda path, rng=None, timeout=60: (path, rng, timeout)
+        self.assertEqual(ts.gv_open("/companion/sabr?u=https://x/v&range=10-19"),
+                         ("/track?u=https://x/v", "bytes=10-19", 60))
+
+    def test_sabr_get_builds_local_request(self):
+        seen = {}
+        orig = ts.urllib.request.urlopen
+        def fake(req, timeout=None):
+            seen.update(url=req.full_url, range=req.get_header("Range"), timeout=timeout)
+            return "resp"
+        ts.urllib.request.urlopen = fake
+        try:
+            self.assertEqual(ts.sabr_get("/track?x=1", rng="bytes=0-99", timeout=9), "resp")
+        finally:
+            ts.urllib.request.urlopen = orig
+        self.assertEqual(seen["url"], f"http://127.0.0.1:{ts.SABR_PORT}/track?x=1")
+        self.assertEqual((seen["range"], seen["timeout"]), ("bytes=0-99", 9))
+
+
+class WarpSorryAndRotate(unittest.TestCase):
+    def test_warp_sorry(self):
+        import io as _io
+        class R:
+            def __init__(self, url):
+                self._url = url
+            def geturl(self):
+                return self._url
+            def __enter__(self):
+                return self
+            def __exit__(self, *a):
+                return False
+        class FakeYT:
+            def __init__(self, fn):
+                self.fn = fn
+            def open(self, req, timeout=None):
+                return self.fn()
+        orig = ts.YT
+        try:
+            ts.YT = FakeYT(lambda: R("https://www.google.com/sorry/index?continue=x"))
+            self.assertTrue(ts.warp_sorry())
+            ts.YT = FakeYT(lambda: R("https://www.youtube.com/watch?v=jNQXAC9IVRw"))
+            self.assertFalse(ts.warp_sorry())
+            def raise429():
+                raise urllib.error.HTTPError("https://www.youtube.com/watch?v=jNQXAC9IVRw", 429, "Too Many", {}, _io.BytesIO(b""))
+            ts.YT = FakeYT(raise429)
+            self.assertTrue(ts.warp_sorry())
+            def raise404():
+                raise urllib.error.HTTPError("https://www.youtube.com/watch?v=jNQXAC9IVRw", 404, "No", {}, _io.BytesIO(b""))
+            ts.YT = FakeYT(raise404)
+            self.assertFalse(ts.warp_sorry())
+            def boom():
+                raise OSError("down")
+            ts.YT = FakeYT(boom)
+            self.assertFalse(ts.warp_sorry())
+        finally:
+            ts.YT = orig
+
+    def test_rotate_state_machine(self):
+        import types as _types
+        saved = (ts.WARP_ROTATE, ts.YT_PROXY, list(ts.rot_hist), ts.warp_ip, ts.subprocess.run, ts.time.sleep)
+        calls = []
+        ips = iter([])
+        ts.WARP_ROTATE, ts.YT_PROXY = True, "127.0.0.1:40000"
+        ts.warp_ip = lambda: next(ips, "?")
+        ts.subprocess.run = lambda cmd, **k: (calls.append(tuple(cmd[2:])), _types.SimpleNamespace(stdout="", stderr=""))[1]
+        ts.time.sleep = lambda s: None
+        now = ts.time.time()
+        try:
+            ts.WARP_ROTATE = False
+            self.assertFalse(ts.warp_rotate("walled", now))
+            ts.WARP_ROTATE = True
+            ts.rot_hist[:] = [now - 1]
+            self.assertTrue(ts.warp_rotate("walled", now - 60))       # someone rotated while we waited
+            self.assertEqual(calls, [])
+            ts.rot_hist[:] = [now - 10]
+            self.assertFalse(ts.warp_rotate("walled", now - 5))       # inside the 45s gap
+            ts.rot_hist[:] = [now - 100] * 6
+            self.assertFalse(ts.warp_rotate("walled", now - 50))      # burst cap reached (started after the last one)
+            self.assertEqual(calls, [])
+            ts.rot_hist[:] = []
+            ips = iter(["1.1.1.1", "2.2.2.2"])
+            self.assertTrue(ts.warp_rotate("walled", now - 200))      # happy path: new address at once
+            self.assertEqual(calls, [("disconnect",), ("connect",)])
+            self.assertEqual(len(ts.rot_hist), 1)
+            calls.clear()
+            ts.rot_hist[:] = []
+            ips = iter(["1.1.1.1", "1.1.1.1", "3.3.3.3"])
+            self.assertTrue(ts.warp_rotate("walled", now - 200))      # same address: re-register
+            self.assertIn(("registration", "delete"), calls)
+            self.assertIn(("registration", "new"), calls)
+            self.assertIn(("proxy", "port", "40000"), calls)
+        finally:
+            ts.WARP_ROTATE, ts.YT_PROXY, ts.warp_ip, ts.subprocess.run, ts.time.sleep = saved[0], saved[1], saved[3], saved[4], saved[5]
+            ts.rot_hist[:] = saved[2]
+
+
+class SabrLiveFirstMusicImg(unittest.TestCase):
+    def test_sabr_live_first_env_logic(self):
+        import unittest.mock as mock
+        orig = ts.SABR
+        try:
+            ts.SABR = "0"
+            with mock.patch.dict(os.environ, {"HT_SABR_LIVE": "first"}):
+                self.assertFalse(ts.sabr_live_first("dQw4w9WgXcQ"))
+            ts.SABR = "1"
+            with mock.patch.dict(os.environ, {"HT_SABR_LIVE": "first"}):
+                self.assertTrue(ts.sabr_live_first("dQw4w9WgXcQ"))
+            with mock.patch.dict(os.environ, {"HT_SABR_LIVE": "yes"}):
+                self.assertFalse(ts.sabr_live_first("dQw4w9WgXcQ"))
+            with mock.patch.dict(os.environ, {}, clear=True):
+                self.assertFalse(ts.sabr_live_first("dQw4w9WgXcQ"))
+        finally:
+            ts.SABR = orig
+
+    def img_stub(self, ctype="image/jpeg", body=b"IMG", boom=False):
+        class R:
+            headers = {"Content-Type": ctype}
+            def read(self, n=-1):
+                return body
+            def __enter__(self):
+                return self
+            def __exit__(self, *a):
+                return False
+        class FakeYT:
+            def open(self, req, timeout=None):
+                if boom:
+                    raise OSError("down")
+                return R()
+        return FakeYT()
+
+    def test_music_img(self):
+        orig = ts.YT
+        try:
+            self.assertEqual(ts.music_img({"u": "http://lh3.googleusercontent.com/x"})[0], 400)
+            self.assertEqual(ts.music_img({"u": "https://evil.example.com/x.jpg"})[0], 400)
+            self.assertEqual(ts.music_img({})[0], 400)
+            ts.YT = self.img_stub()
+            self.assertEqual(ts.music_img({"u": "https://lh3.googleusercontent.com/x=w200"}), (200, "image/jpeg", b"IMG"))
+            ts.YT = self.img_stub(ctype="text/html")
+            self.assertEqual(ts.music_img({"u": "https://i.ytimg.com/vi/x/hq.jpg"})[0], 404)
+            ts.YT = self.img_stub(body=b"")
+            self.assertEqual(ts.music_img({"u": "https://i.ytimg.com/vi/x/hq.jpg"})[0], 404)
+            ts.YT = self.img_stub(boom=True)
+            self.assertEqual(ts.music_img({"u": "https://i.ytimg.com/vi/x/hq.jpg"})[0], 404)
+        finally:
+            ts.YT = orig
+
+
+class OidcFinish(unittest.TestCase):
+    def setUp(self):
+        self.saved = (ts.OIDC_ID, ts.OIDC_SECRET, ts.OIDC_ISSUER, ts.OIDC_CLAIM, ts.PUBLIC,
+                      dict(ts.oidc_meta), dict(ts.oidc_pending))
+        for f in (ts.USERS, ts.SESSION_KEY):
+            if os.path.exists(f):
+                os.remove(f)
+        with ts.auth_lk:
+            ts.oidc_pending.clear()
+        ts.auth_tries.clear()
+        ts.OIDC_ID, ts.OIDC_SECRET = "client-123", "s3cr3t"
+        ts.OIDC_ISSUER, ts.OIDC_CLAIM = "https://idp.example.com", "preferred_username"
+        ts.PUBLIC = "https://example.com"
+        ts.oidc_meta.update(at=ts.time.time(), d={
+            "authorization_endpoint": "https://idp.example.com/authorize",
+            "token_endpoint": "https://idp.example.com/token",
+            "userinfo_endpoint": "https://idp.example.com/me"})
+        self.orig_urlopen = ts.urllib.request.urlopen
+        self.seen = {}
+
+    def tearDown(self):
+        ts.urllib.request.urlopen = self.orig_urlopen
+        (ts.OIDC_ID, ts.OIDC_SECRET, ts.OIDC_ISSUER, ts.OIDC_CLAIM, ts.PUBLIC,
+         meta, pend) = self.saved
+        ts.oidc_meta.clear(); ts.oidc_meta.update(meta)
+        with ts.auth_lk:
+            ts.oidc_pending.clear(); ts.oidc_pending.update(pend)
+
+    def pending(self, state="st1", link=None, back="/feed"):
+        with ts.auth_lk:
+            ts.oidc_pending[state] = ("verifier-1", back, ts.time.time() + 600, link)
+
+    def stub_endpoints(self, claims=None, token=None):
+        import io as _io
+        seen = self.seen
+        class R:
+            def __init__(self, obj):
+                self._obj = obj
+            def read(self):
+                return json.dumps(self._obj).encode()
+            def __enter__(self):
+                return self
+            def __exit__(self, *a):
+                return False
+        def fake(req, timeout=None):
+            url = req.full_url
+            if url.endswith("/token"):
+                seen["token_headers"] = dict(req.headers)
+                seen["token_form"] = dict(urllib.parse.parse_qsl(req.data.decode()))
+                if isinstance(token, Exception):
+                    raise token
+                return R(token if token is not None else {"access_token": "tok-9"})
+            seen["userinfo_auth"] = req.get_header("Authorization")
+            return R(claims if claims is not None else {"sub": "sub-1", "preferred_username": "Ann Lee"})
+        ts.urllib.request.urlopen = fake
+
+    def finish(self, state="st1", **kw):
+        return ts.oidc_finish({"state": [state], "code": ["code-1"]}, bound=state, **kw)
+
+    def test_state_must_match_and_is_consumed(self):
+        self.pending()
+        with self.assertRaises(ValueError):
+            ts.oidc_finish({"state": ["other"], "code": ["c"]}, bound="st1")
+        with self.assertRaises(ValueError):
+            ts.oidc_finish({"state": ["nope"], "code": ["c"]}, bound="nope")
+        self.stub_endpoints()
+        self.assertEqual(self.finish()[0], "ann_lee")
+        with self.assertRaises(ValueError):
+            self.finish()                                   # the same state cannot be finished twice
+
+    def test_provider_error_and_missing_token(self):
+        self.pending("st-err")
+        with self.assertRaises(ValueError) as cm:
+            ts.oidc_finish({"state": ["st-err"], "error": ["access_denied"]}, bound="st-err")
+        self.assertIn("access_denied", str(cm.exception))
+        self.pending("st-err")                              # error consumed the first state; seed a fresh one
+        self.stub_endpoints(token={})
+        with self.assertRaises(ValueError):
+            ts.oidc_finish({"state": ["st-err"], "code": ["c"]}, bound="st-err")
+
+    def test_happy_path_creates_then_reuses_account(self):
+        self.stub_endpoints()
+        self.pending("st-a", back="/watch?v=x")
+        user, gen, back = self.finish("st-a")
+        self.assertEqual((user, gen, back), ("ann_lee", 1, "/watch?v=x"))
+        self.assertEqual(self.seen["userinfo_auth"], "Bearer tok-9")
+        self.assertEqual(self.seen["token_form"]["code_verifier"], "verifier-1")
+        self.assertEqual(self.seen["token_form"]["redirect_uri"], "https://example.com/api/p/auth/oidc/callback")
+        self.assertIn("Authorization", self.seen["token_headers"])     # client_secret_basic by default
+        expect = "Basic " + __import__("base64").b64encode(b"client-123:s3cr3t").decode()
+        self.assertEqual(self.seen["token_headers"]["Authorization"], expect)
+        users = json.load(open(ts.USERS))
+        self.assertEqual(users["ann_lee"]["oidc"], "https://idp.example.com|sub-1")
+        self.assertEqual(users["ann_lee"]["hash"], "")                 # provider-only account: no password
+        self.pending("st-b")
+        user2, _, _ = self.finish("st-b")
+        self.assertEqual(user2, "ann_lee")                             # same sub: same account
+        self.assertEqual(len(json.load(open(ts.USERS))), 1)
+
+    def test_userinfo_without_sub_and_token_refusal(self):
+        import io as _io
+        self.stub_endpoints(claims={"preferred_username": "Ann"})
+        self.pending("st-c")
+        with self.assertRaises(ValueError):
+            self.finish("st-c")
+        self.pending("st-d")
+        self.stub_endpoints(token=urllib.error.HTTPError("https://idp.example.com/token", 400, "bad", {}, _io.BytesIO(b"")))
+        with self.assertRaises(ValueError) as cm:
+            self.finish("st-d")
+        self.assertIn("400", str(cm.exception))
+
+    def test_link_to_existing_password_account(self):
+        ts.auth_signup({"username": "erin", "password": "erin's secret pw"}, "10.9.9.9")
+        self.stub_endpoints()
+        self.pending("st-link", link="erin")
+        user, gen, _ = self.finish("st-link")
+        self.assertEqual(user, "erin")
+        users = json.load(open(ts.USERS))
+        self.assertEqual(users["erin"]["oidc"], "https://idp.example.com|sub-1")
+        self.pending("st-gone", link="ghost")
+        with self.assertRaises(ValueError):
+            self.finish("st-gone")
+
+    def test_secret_post_when_provider_says_so(self):
+        ts.oidc_meta["d"]["token_endpoint_auth_methods_supported"] = ["client_secret_post"]
+        self.stub_endpoints()
+        self.pending("st-post")
+        self.finish("st-post")
+        self.assertEqual(self.seen["token_form"].get("client_secret"), "s3cr3t")
+        self.assertNotIn("Authorization", self.seen["token_headers"])
+
+
 if __name__ == "__main__":
     unittest.main()
