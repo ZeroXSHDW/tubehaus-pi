@@ -5328,7 +5328,7 @@ def eng_trending(qs, hl, gl):
 
 
 def eng_resolve(url, hl="en", gl="US"):
-    m = re.search(r"(?:v=|youtu\.be/|shorts/|live/|embed/)([\w-]{11})", url)
+    m = re.search(r"(?:[?&]v=|youtu\.be/|shorts/|live/|embed/)([\w-]{11})", url)
     if m:
         return {"videoId": m.group(1), "pageType": "WEB_PAGE_TYPE_WATCH"}
     m = re.search(r"channel/(UC[\w-]{22})", url)

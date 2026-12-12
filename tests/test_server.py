@@ -3518,5 +3518,149 @@ class OidcStart(unittest.TestCase):
         self.assertTrue(got.startswith("user_") and len(got) == 11)
 
 
+class EngResolve(unittest.TestCase):
+    def test_url_forms(self):
+        v = "dQw4w9WgXcQ"
+        for u in (f"https://www.youtube.com/watch?v={v}&t=5", f"https://youtu.be/{v}?si=x",
+                  f"https://www.youtube.com/shorts/{v}", f"https://www.youtube.com/live/{v}",
+                  f"https://www.youtube.com/embed/{v}"):
+            self.assertEqual(ts.eng_resolve(u), {"videoId": v, "pageType": "WEB_PAGE_TYPE_WATCH"}, u)
+        uc = "UC" + "a" * 22
+        self.assertEqual(ts.eng_resolve(f"https://www.youtube.com/channel/{uc}/videos")["ucid"], uc)
+
+    def test_prev_parameter_is_not_a_video(self):
+        # "prev=" ends in "v=": it must not be mistaken for the video parameter
+        orig = ts.it_call
+        ts.it_call = lambda *a, **k: {"endpoint": {"watchEndpoint": {"videoId": "abc123XYZ_-"}}}
+        try:
+            self.assertEqual(ts.eng_resolve("https://example.com/list?prev=dQw4w9WgXcQ")["videoId"], "abc123XYZ_-")
+        finally:
+            ts.it_call = orig
+
+    def test_fallbacks_and_404(self):
+        orig = ts.it_call
+        try:
+            ts.it_call = lambda *a, **k: {"endpoint": {"browseEndpoint": {"browseId": "UC" + "b" * 22, "params": "p"},
+                                                      "commandMetadata": {"webCommandMetadata": {"webPageType": "WEB_PAGE_TYPE_CHANNEL"}}}}
+            got = ts.eng_resolve("https://www.youtube.com/@handle")
+            self.assertEqual((got["ucid"], got["params"]), ("UC" + "b" * 22, "p"))
+            ts.it_call = lambda *a, **k: {"endpoint": {}}
+            with self.assertRaises(ts.EngError) as cm:
+                ts.eng_resolve("https://example.com/nothing")
+            self.assertEqual(cm.exception.code, 404)
+        finally:
+            ts.it_call = orig
+
+
+class EngFormatUrl(unittest.TestCase):
+    def stub(self, formats):
+        orig = ts._video_json
+        ts._video_json = lambda vid: {"adaptiveFormats": formats, "formatStreams": []}
+        self.addCleanup(lambda: setattr(ts, "_video_json", orig))
+
+    def test_prefers_original_track_over_dub_and_drc(self):
+        dub = {"itag": 140, "url": "https://x/dub", "audioTrack": {"id": "ko.3"}}
+        drc = {"itag": 140, "url": "https://x/orig-drc?xtags=drc%3D1%3Aacont%3Doriginal", "audioTrack": {"id": "en.4", "isDefault": True}}
+        orig = {"itag": 140, "url": "https://x/orig?xtags=acont%3Doriginal", "audioTrack": {"id": "en.4"}}
+        self.stub([dub, drc, orig])
+        self.assertEqual(ts.eng_format_url("dQw4w9WgXcQ", 140), "https://x/orig?xtags=acont%3Doriginal")
+
+    def test_falls_back_to_non_drc_then_first(self):
+        dub = {"itag": 140, "url": "https://x/dub", "audioTrack": {"id": "ko.3"}}
+        self.stub([dub])
+        self.assertEqual(ts.eng_format_url("dQw4w9WgXcQ", "140"), "https://x/dub")   # itag type-insensitive
+        with self.assertRaises(ValueError):
+            ts.eng_format_url("dQw4w9WgXcQ", 999)
+
+
+class LiveCcFactory(unittest.TestCase):
+    def setUp(self):
+        self.made = []
+        made = self.made
+        class Fake:
+            def __init__(self, vid, engine="whisper"):
+                self.vid, self.engine = vid, engine
+                made.append(self)
+        self.orig_cls, self.orig_engines = ts.LiveCaptioner, ts.LIVECC_ENGINES
+        ts.LiveCaptioner = Fake
+        ts.LIVECC_ENGINES = {"whisper": "/bin/w", "alt": "/bin/a"}
+        with ts.LIVE_CC_LOCK:
+            ts.LIVE_CC.clear()
+
+    def tearDown(self):
+        ts.LiveCaptioner, ts.LIVECC_ENGINES = self.orig_cls, self.orig_engines
+        with ts.LIVE_CC_LOCK:
+            ts.LIVE_CC.clear()
+
+    def test_caches_per_video_and_engine_and_falls_back(self):
+        a = ts.live_cc("dQw4w9WgXcQ", "alt")
+        self.assertIs(a, ts.live_cc("dQw4w9WgXcQ", "alt"))
+        self.assertIsNot(a, ts.live_cc("dQw4w9WgXcQ", "whisper"))
+        self.assertEqual(ts.live_cc("abc123XYZ_-", "bogus").engine, "whisper")   # unknown engine: the default
+        self.assertEqual(ts.live_cc("abc123XYZ_-").engine, "whisper")
+        self.assertEqual(len(self.made), 3)
+
+    def test_cc_time(self):
+        self.assertEqual(ts._cc_time("1:02:03.5"), 3723.5)
+        self.assertEqual(ts._cc_time("0:00:09"), 9.0)
+
+
+class EngTrending(unittest.TestCase):
+    def setUp(self):
+        self.old = dict(ts.eng_trend)
+        ts.eng_trend.clear()
+        self.orig_page, self.orig_search = ts.topic_page, ts.eng_search
+
+    def tearDown(self):
+        ts.topic_page, ts.eng_search = self.orig_page, self.orig_search
+        ts.eng_trend.clear()
+        ts.eng_trend.update(self.old)
+
+    def item(self, vid, **kw):
+        return {"type": "video", "videoId": vid, "title": vid, **kw}
+
+    def test_interleaves_dedupes_skips_shorts_and_caches(self):
+        pages = {
+            "music": {"shelves": [{"items": [self.item("m1xxxxxxx"), self.item("m2xxxxxxx"), self.item("dupxxxxxx")]}]},
+            "gaming": {"shelves": [{"items": [self.item("g1xxxxxxx"), self.item("dupxxxxxx"), self.item("s1xxxxxxx", short=True)]}]},
+            "sports": {"shelves": [{"items": [self.item("sp1xxxxxx")]}]},
+            "news": {"shelves": [{"items": [self.item("n1xxxxxxx")]}]},
+            "learning": {"shelves": [{"items": [self.item("l1xxxxxxx")]}]},
+        }
+        calls = []
+        def fake_page(req):
+            calls.append(req["key"])
+            return pages[req["key"]]
+        ts.topic_page = fake_page
+        ts.eng_search = lambda *a, **k: (_ for _ in ()).throw(AssertionError("topic pages had content"))
+        got = ts.eng_trending({"type": "bogus"}, "en", "US")   # unknown type: the default topic set
+        ids = [v["videoId"] for v in got]
+        self.assertEqual(ids[0], "m1xxxxxxx")            # music first (default key order)
+        self.assertIn("g1xxxxxxx", ids)
+        self.assertNotIn("s1xxxxxxx", ids)                # shorts excluded
+        self.assertEqual(ids.count("dupxxxxxx"), 1)       # deduped across shelves
+        n = len(calls)
+        ts.eng_trending({"type": "bogus"}, "en", "US")
+        self.assertEqual(len(calls), n)                   # second call served from the 30-minute cache
+
+    def test_empty_topic_falls_back_to_search(self):
+        ts.topic_page = lambda req: {"shelves": []}
+        seen = {}
+        def fake_search(qs, hl, gl):
+            seen.update(qs)
+            return [{"videoId": "foundvideo1"}]
+        ts.eng_search = fake_search
+        got = ts.eng_trending({"type": "sports"}, "en", "US")
+        self.assertEqual([v["videoId"] for v in got], ["foundvideo1"])
+        self.assertEqual(seen["q"], "sports")
+
+
+class HtmlEscape(unittest.TestCase):
+    def test_escapes_markup_and_quotes(self):
+        self.assertEqual(ts.html_escape('<a href="x">&'), '&lt;a href=&quot;x&quot;&gt;&amp;')
+        self.assertEqual(ts.html_escape(None), "")
+        self.assertEqual(ts.html_escape("plain"), "plain")
+
+
 if __name__ == "__main__":
     unittest.main()
