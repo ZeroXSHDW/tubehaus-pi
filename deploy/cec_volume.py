@@ -303,7 +303,8 @@ def send_cec_command(cmd, retries=3, base_delay=0.2):
                 try:
                     p.communicate(cmd + "\n", timeout=3)
                     return  # success
-                except Exception:
+                except Exception as e:
+                    last_err = e
                     p.kill()
             except Exception as e:
                 last_err = e
@@ -1209,6 +1210,7 @@ def auto_standby_watchdog():
     """Background thread: send CEC standby after auto_standby_minutes of no CEC activity.
     Reads settings['auto_standby_minutes'] each loop so the /settings API can override
     the CEC_AUTO_STANDBY_MIN env var at runtime."""
+    global AUTO_STANDBY_IDLE_SINCE
     while not stop.is_set():
         if stop.wait(30):
             return

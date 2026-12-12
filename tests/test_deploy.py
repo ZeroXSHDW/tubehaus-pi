@@ -1,3 +1,4 @@
+import json
 import os
 import re
 import unittest
@@ -120,6 +121,165 @@ class WebFrontendGuards(unittest.TestCase):
         src = _read("web/y/tv.js")
         self.assertIn("function leaveBarDown()", src)
         self.assertIn('k === "ArrowDown") { e.preventDefault(); e.stopImmediatePropagation(); leaveBarDown();', src)
+
+
+class ControlServerModule(unittest.TestCase):
+    """deploy/config/control-server.py loaded for real: proxy retries and handler."""
+
+    @classmethod
+    def setUpClass(cls):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            "control_server_under_test", os.path.join(ROOT, "deploy/config/control-server.py"))
+        cls.cs = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.cs)
+
+    class Fake:
+        def __init__(self, path="/", headers=None, body=b""):
+            import io as _io
+            self.path, self.headers = path, headers or {}
+            self.rfile = _io.BytesIO(body)
+            self.wfile = _io.BytesIO()
+            self.code, self.hdrs = None, {}
+
+        def send_response(self, code):
+            self.code = code
+
+        def send_header(self, k, v):
+            self.hdrs[k] = v
+
+        def end_headers(self):
+            pass
+
+        def _send_json(self, status, body):
+            return ControlServerModule.cs.Handler._send_json(self, status, body)
+
+    def setUp(self):
+        self.cs = type(self).cs
+        self.saved = (self.cs.TH_ORIGIN, self.cs._th, self.cs.urllib.request.urlopen, self.cs.time.sleep)
+        self.addCleanup(lambda: (setattr(self.cs, "TH_ORIGIN", self.saved[0]),
+                                 setattr(self.cs, "_th", self.saved[1]),
+                                 setattr(self.cs.urllib.request, "urlopen", self.saved[2]),
+                                 setattr(self.cs.time, "sleep", self.saved[3])))
+        self.cs.TH_ORIGIN = "http://th.example"
+        self.sleeps, self.th_calls = [], []
+        self.cs.time.sleep = lambda s: self.sleeps.append(s)
+        self.cs._th = lambda *a, **k: (self.th_calls.append((a, k)), (200, b'{"profile":"x"}'))[1]
+
+    class Resp:
+        def __init__(self, status=200, body=b"ok"):
+            self.status, self._body = status, body
+
+        def read(self):
+            return self._body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    def install_urlopen(self, outcomes):
+        calls = []
+        queue = list(outcomes)
+
+        def fake_urlopen(req, timeout=None):
+            calls.append((req, timeout))
+            out = queue.pop(0)
+            if isinstance(out, Exception):
+                raise out
+            return type(self).Resp(200, out)
+        self.cs.urllib.request.urlopen = fake_urlopen
+        return calls
+
+    def http_error(self, code, body=b"err"):
+        import io as _io
+        import urllib.error as _ue
+        return _ue.HTTPError("http://th.example/x", code, "err", {}, _io.BytesIO(body))
+
+    def test_reuse_tcp_server_allows_address_reuse(self):
+        self.assertTrue(self.cs.ReuseTCPServer.allow_reuse_address)
+        self.assertFalse(self.cs.ReuseTCPServer.shutdown_requested)
+
+    def test_log_message_is_silent(self):
+        import contextlib
+        import io
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self.cs.Handler.log_message(self.Fake(), "GET /", 200, 1)
+        self.assertEqual(buf.getvalue(), "")
+
+    def test_log_formats_the_timestamp_and_message(self):
+        import contextlib
+        import io
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self.cs.log("hello-dashboard")
+        self.assertRegex(buf.getvalue(), r"^\[control-server \d\d:\d\d:\d\d\] hello-dashboard\n$")
+
+    def test_th_success_first_try(self):
+        calls = self.install_urlopen([b'{"ok":1}'])
+        self.assertEqual(self.saved[1]("/api/p/yt/hub/profile"), (200, b'{"ok":1}'))
+        self.assertEqual(calls[0][0].full_url, "http://th.example/api/p/yt/hub/profile")
+        self.assertEqual(calls[0][1], 10)
+        self.assertEqual(self.sleeps, [])
+
+    def test_th_retries_a_5xx_once_then_succeeds(self):
+        self.install_urlopen([self.http_error(503, b"busy"), b'{"ok":2}'])
+        self.assertEqual(self.saved[1]("/x"), (200, b'{"ok":2}'))
+        self.assertEqual(len(self.sleeps), 1)
+        self.assertGreaterEqual(self.sleeps[0], 0.5)
+
+    def test_th_4xx_is_not_retried(self):
+        calls = self.install_urlopen([self.http_error(404, b"nope")])
+        self.assertEqual(self.saved[1]("/x"), (404, b"nope"))
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(self.sleeps, [])
+
+    def test_th_network_failure_exhausts_retries_into_a_502(self):
+        calls = self.install_urlopen([OSError("down"), OSError("down")])
+        self.assertEqual(self.saved[1]("/x", retries=2), (502, b'{"error": "TubeHaus unreachable"}'))
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(len(self.sleeps), 1)
+
+    def test_th_post_sends_json_body(self):
+        calls = self.install_urlopen([b"done"])
+        self.saved[1]("/api/p/yt/hub/profile", "POST", {"profile": "news"})
+        self.assertEqual(calls[0][0].get_method(), "POST")
+        self.assertEqual(json.loads(calls[0][0].data), {"profile": "news"})
+
+    def test_get_health_and_unknown(self):
+        f = self.Fake("/health")
+        self.cs.Handler.do_GET(f)
+        self.assertEqual((f.code, f.wfile.getvalue()), (200, b'{"ok": true}'))
+        f = self.Fake("/nope")
+        self.cs.Handler.do_GET(f)
+        self.assertEqual(f.code, 404)
+
+    def test_get_hub_profile_proxies(self):
+        f = self.Fake("/hub-profile")
+        self.cs.Handler.do_GET(f)
+        self.assertEqual((f.code, f.wfile.getvalue()), (200, b'{"profile":"x"}'))
+        self.assertEqual(self.th_calls[0][0], ("/api/p/yt/hub/profile",))
+
+    def test_post_hub_profile_validates_and_proxies(self):
+        self.cs._th = lambda *a, **k: (self.th_calls.append((a, k)), (201, b"saved"))[1]
+        body = json.dumps({"profile": "news"}).encode()
+        f = self.Fake("/hub-profile", {"Content-Length": str(len(body))}, body)
+        self.cs.Handler.do_POST(f)
+        self.assertEqual((f.code, f.wfile.getvalue()), (201, b"saved"))
+        self.assertEqual(self.th_calls[0][0], ("/api/p/yt/hub/profile", "POST", {"profile": "news"}))
+
+    def test_post_hub_profile_rejects_missing_or_bad_profile(self):
+        for body in (b"not json", b'{"profile": 12}', b"{}"):
+            self.th_calls.clear()
+            f = self.Fake("/hub-profile", {"Content-Length": str(len(body))}, body)
+            self.cs.Handler.do_POST(f)
+            self.assertEqual(f.code, 400, body)
+            self.assertEqual(self.th_calls, [])
+        f = self.Fake("/elsewhere", {"Content-Length": "0"}, b"")
+        self.cs.Handler.do_POST(f)
+        self.assertEqual(f.code, 404)
 
 
 if __name__ == "__main__":

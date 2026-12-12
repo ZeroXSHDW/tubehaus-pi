@@ -90,5 +90,552 @@ class SettingsLoadSave(unittest.TestCase):
         self.assertTrue(d["mute"])
 
 
+class CecStateHelpers(unittest.TestCase):
+    def setUp(self):
+        self.saved = (cv.vol, cv.mute, cv.action, cv.power_on, cv.now_playing,
+                      cv.AUTO_STANDBY_IDLE_SINCE, dict(cv.settings), dict(cv.user_keymap),
+                      list(cv.cec_traffic), cv.AUTO_STANDBY_MIN, cv.CEC_NAME, cv.CEC_DEBUG)
+        self.addCleanup(self.restore)
+        self.env_saved = {k: os.environ.get(k) for k in ("CEC_PREFS_FILE", "CEC_AUTO_STANDBY_MIN", "CEC_NAME")}
+        self.addCleanup(self.restore_env)
+
+    def restore_env(self):
+        for k, v in self.env_saved.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+    def restore(self):
+        (cv.vol, cv.mute, cv.action, cv.power_on, cv.now_playing, cv.AUTO_STANDBY_IDLE_SINCE,
+         settings, user_keymap, traffic, cv.AUTO_STANDBY_MIN, cv.CEC_NAME, cv.CEC_DEBUG) = self.saved
+        cv.settings.clear()
+        cv.settings.update(settings)
+        cv.user_keymap.clear()
+        cv.user_keymap.update(user_keymap)
+        cv.cec_traffic[:] = traffic
+
+    def test_now_ts_format_and_debug_gate(self):
+        import contextlib
+        import io
+        import re
+        self.assertRegex(cv.now_ts(), r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$")
+        cv.CEC_DEBUG = False
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            cv.debug("hidden")
+        self.assertEqual(buf.getvalue(), "")
+        cv.CEC_DEBUG = True
+        with contextlib.redirect_stdout(buf):
+            cv.debug("shown-xyz")
+        self.assertIn("shown-xyz", buf.getvalue())
+
+    def test_set_now_playing_set_and_clear(self):
+        cv.set_now_playing({"id": "aaaaaaaaaaa", "title": "T"})
+        self.assertEqual(cv.now_playing["title"], "T")
+        cv.set_now_playing(None)
+        self.assertIsNone(cv.now_playing)
+        cv.set_now_playing({"id": "x"})
+        cv.set_now_playing({})
+        self.assertIsNone(cv.now_playing)
+
+    def test_set_action_and_pop_action(self):
+        cv.set_action("next")
+        self.assertEqual(cv.pop_action(), "next")
+        self.assertIsNone(cv.pop_action())          # handed out once, then cleared
+        cv.set_action("quality", quality="720")
+        self.assertEqual(cv.pop_action(), {"action": "quality", "quality": "720"})
+
+    def test_set_power_coerces_to_bool(self):
+        cv.set_power(1)
+        self.assertIs(cv.power_on, True)
+        cv.set_power("")
+        self.assertIs(cv.power_on, False)
+
+    def test_idle_timer_start_reset_get(self):
+        cv.reset_idle_timer()
+        self.assertIsNone(cv.get_idle_since())
+        before = cv.time.time()
+        cv.start_idle_timer()
+        first = cv.get_idle_since()
+        self.assertIsNotNone(first)
+        self.assertLessEqual(before, first)
+        cv.start_idle_timer()
+        self.assertEqual(cv.get_idle_since(), first)   # the first start wins
+        cv.reset_idle_timer()
+        self.assertIsNone(cv.get_idle_since())
+
+    def write_prefs(self, text):
+        fd, path = tempfile.mkstemp(prefix="prefs-", suffix=".env")
+        with os.fdopen(fd, "w") as f:
+            f.write(text)
+        os.environ["CEC_PREFS_FILE"] = path
+        return path
+
+    def test_load_preferences_env_applies_file_values(self):
+        path = self.write_prefs(
+            "# a comment\n\nCEC_AUTO_STANDBY_MIN=30\nCEC_NAME='Living Room'\n"
+            "CHANNEL_IDS=UCaaa, UCbbb ,, UCccc\nMAX_HEIGHT=\"1080\"\nnoequalsline\nVOL=5\n")
+        self.addCleanup(os.remove, path)
+        os.environ.pop("CEC_AUTO_STANDBY_MIN", None)
+        os.environ.pop("CEC_NAME", None)
+        cv.load_preferences_env()
+        self.assertEqual(cv.AUTO_STANDBY_MIN, 30)
+        self.assertEqual(cv.CEC_NAME, "Living Room")
+        self.assertEqual(cv.settings["channel_ids"], ["UCaaa", "UCbbb", "UCccc"])
+        self.assertEqual(cv.settings["max_height"], 1080)
+
+    def test_load_preferences_env_environment_wins_for_standby_and_name(self):
+        path = self.write_prefs("CEC_AUTO_STANDBY_MIN=30\nCEC_NAME=FromFile\n")
+        self.addCleanup(os.remove, path)
+        os.environ["CEC_AUTO_STANDBY_MIN"] = "7"
+        os.environ["CEC_NAME"] = "FromEnv"
+        cv.AUTO_STANDBY_MIN, cv.CEC_NAME = 3, "Preset"
+        cv.load_preferences_env()
+        self.assertEqual((cv.AUTO_STANDBY_MIN, cv.CEC_NAME), (3, "Preset"))
+
+    def test_load_preferences_env_ignores_bad_numbers_and_missing_file(self):
+        path = self.write_prefs("CEC_AUTO_STANDBY_MIN=soon\nMAX_HEIGHT=tall\n")
+        self.addCleanup(os.remove, path)
+        os.environ.pop("CEC_AUTO_STANDBY_MIN", None)
+        cv.AUTO_STANDBY_MIN = 4
+        cv.settings["max_height"] = 720
+        cv.load_preferences_env()
+        self.assertEqual(cv.AUTO_STANDBY_MIN, 4)
+        self.assertEqual(cv.settings["max_height"], 720)
+        os.environ["CEC_PREFS_FILE"] = "/nonexistent/preferences.env"
+        cv.load_preferences_env()                   # missing file: no raise, no change
+        self.assertEqual(cv.AUTO_STANDBY_MIN, 4)
+
+
+class CecVolumeMute(unittest.TestCase):
+    def setUp(self):
+        self.saved = (cv.vol, cv.mute)
+        self.addCleanup(lambda: (setattr(cv, "vol", self.saved[0]), setattr(cv, "mute", self.saved[1]),
+                                 setattr(cv, "send_cec_command", self._cmd), setattr(cv, "send_cec_volume", self._volfn),
+                                 setattr(cv, "save", self._save)))
+        self._cmd, self._volfn, self._save = cv.send_cec_command, cv.send_cec_volume, cv.save
+        self.commands, self.volume_calls, self.saves = [], [], []
+        cv.send_cec_command = lambda cmd: self.commands.append(cmd)
+        cv.send_cec_volume = lambda old, new: self.volume_calls.append((old, new))
+        cv.save = lambda: self.saves.append(1)
+
+    def test_set_vol_steps_the_tv_volume(self):
+        cv.vol, cv.mute = 40, False
+        cv.set_vol(50)
+        self.assertEqual((cv.vol, cv.mute), (50, False))
+        self.assertEqual(self.volume_calls, [(40, 50)])
+        self.assertEqual(self.commands, [])
+
+    def test_set_vol_from_muted_sends_absolute_volume(self):
+        cv.vol, cv.mute = 0, True
+        cv.set_vol(30)
+        self.assertEqual((cv.vol, cv.mute), (30, False))
+        self.assertEqual(self.commands, ["tx 50:4B:1e"])
+        self.assertEqual(self.volume_calls, [])
+
+    def test_set_vol_clamps_and_zero_means_muted(self):
+        cv.vol, cv.mute = 40, False
+        cv.set_vol(150)
+        self.assertEqual(cv.vol, 100)
+        cv.set_vol(-5)
+        self.assertEqual((cv.vol, cv.mute), (0, True))
+        self.assertEqual(self.volume_calls, [(40, 100), (100, 0)])
+
+    def test_set_vol_unchanged_sends_nothing(self):
+        cv.vol, cv.mute = 40, False
+        cv.set_vol(40)
+        self.assertEqual(self.commands, [])
+        self.assertEqual(self.volume_calls, [])
+        self.assertEqual(len(self.saves), 1)
+
+    def test_set_mute_and_toggle_send_absolute_zero_and_restore(self):
+        cv.vol, cv.mute = 30, False
+        cv.set_mute(True)
+        self.assertTrue(cv.mute)
+        cv.set_mute(True)                            # already muted: no second command
+        cv.set_mute(False)
+        self.assertFalse(cv.mute)
+        cv.toggle_mute()
+        self.assertTrue(cv.mute)
+        cv.toggle_mute()
+        self.assertFalse(cv.mute)
+        self.assertEqual(self.commands, ["tx 50:4B:00", "tx 50:4B:1e", "tx 50:4B:00", "tx 50:4B:1e"])
+
+    def test_unmute_at_zero_volume_restores_the_default(self):
+        cv.vol, cv.mute = 0, True
+        cv.set_mute(False)
+        self.assertEqual(self.commands, ["tx 50:4B:%02x" % cv.DEFAULT_VOL])
+
+
+class CecSendCommands(unittest.TestCase):
+    class FakeProc:
+        instances = []
+        script = []
+
+        def __init__(self, cmd, **kw):
+            self.cmd, self.kw = cmd, kw
+            self.inputs = []
+            self.killed = False
+            type(self).instances.append(self)
+
+        def communicate(self, data=None, timeout=None):
+            self.inputs.append(data)
+            out = type(self).script.pop(0)
+            if isinstance(out, Exception):
+                raise out
+            return (out, "")
+
+        def kill(self):
+            self.killed = True
+
+    def setUp(self):
+        self.saved = (cv.subprocess.Popen, cv.time.sleep, cv.threading.Thread,
+                      cv.send_cec_command, cv.HANDLE_POWER)
+        self.addCleanup(self.restore)
+        type(self).FakeProc.instances = []
+        type(self).FakeProc.script = []
+        self.sleeps, self.threads, self.popen_error = [], [], None
+
+        def fake_popen(cmd, **kw):
+            if self.popen_error is not None:
+                raise self.popen_error
+            return type(self).FakeProc(cmd, **kw)
+        cv.subprocess.Popen = fake_popen
+        cv.time.sleep = lambda s: self.sleeps.append(s)
+
+        class FakeThread:
+            def __init__(self, target=None, daemon=None):
+                self.target = target
+                self.daemon = daemon
+                self.started = False
+
+            def start(self):
+                self.started = True
+        outer = self
+
+        def fake_thread(target=None, daemon=None):
+            t = FakeThread(target=target, daemon=daemon)
+            outer.threads.append(t)
+            return t
+        cv.threading.Thread = fake_thread
+        self.log_size = os.path.getsize(cv.LOG_FILE) if cv.LOG_FILE and os.path.exists(cv.LOG_FILE) else 0
+
+    def restore(self):
+        cv.subprocess.Popen, cv.time.sleep, cv.threading.Thread, cv.send_cec_command, cv.HANDLE_POWER = self.saved
+
+    def log_tail(self):
+        if not (cv.LOG_FILE and os.path.exists(cv.LOG_FILE)):
+            return ""
+        with open(cv.LOG_FILE) as f:
+            f.seek(self.log_size)
+            return f.read()
+
+    def test_send_cec_command_success_first_try(self):
+        type(self).FakeProc.script = [""]
+        cv.send_cec_command("tx 50:44:41")
+        procs = type(self).FakeProc.instances
+        self.assertEqual(len(procs), 1)
+        self.assertEqual(procs[0].cmd[0], "cec-client")
+        self.assertEqual(procs[0].inputs, ["tx 50:44:41\n"])
+        self.assertIn("CEC_ADAPTER", procs[0].kw["env"])
+        self.assertEqual(self.sleeps, [])
+
+    def test_send_cec_command_retries_with_backoff_then_succeeds(self):
+        type(self).FakeProc.script = [OSError("busy"), OSError("busy"), ""]
+        cv.send_cec_command("tx 50:44:41")
+        procs = type(self).FakeProc.instances
+        self.assertEqual(len(procs), 3)
+        self.assertEqual([p.killed for p in procs], [True, True, False])
+        self.assertEqual(self.sleeps, [0.2, 0.4])
+        self.assertNotIn("failed after", self.log_tail())
+
+    def test_send_cec_command_logs_after_exhausting_retries(self):
+        type(self).FakeProc.script = [OSError("timed out")] * 3
+        cv.send_cec_command("tx 50:44:41")
+        self.assertEqual(len(type(self).FakeProc.instances), 3)
+        self.assertEqual(self.sleeps, [0.2, 0.4])
+        self.assertIn("send_cec_command failed after 3 retries", self.log_tail())
+
+    def test_send_cec_command_spawn_failure_retries_and_gives_up_quietly(self):
+        self.popen_error = OSError("no cec-client")
+        cv.send_cec_command("tx 50:44:41")
+        self.assertEqual(type(self).FakeProc.instances, [])
+        self.assertEqual(self.sleeps, [0.2, 0.4])
+
+    def test_send_cec_volume_ignores_tiny_changes(self):
+        cv.send_cec_volume(50, 53)
+        self.assertEqual(self.threads, [])
+
+    def test_send_cec_volume_large_jump_sends_absolute(self):
+        commands = []
+        cv.send_cec_command = lambda cmd: commands.append(cmd)
+        cv.send_cec_volume(10, 80)
+        self.assertEqual(len(self.threads), 1)
+        self.threads[0].target()
+        self.assertEqual(commands, ["tx 50:4B:50"])
+        cv.send_cec_volume(0, 150)
+        self.threads[1].target()
+        self.assertEqual(commands[-1], "tx 50:4B:64")      # clamped to 100
+
+    def test_send_cec_volume_small_change_steps_and_releases(self):
+        commands = []
+        cv.send_cec_command = lambda cmd: commands.append(cmd)
+        cv.send_cec_volume(50, 60)
+        self.threads[0].target()
+        self.assertEqual(commands, ["tx 50:44:41", "tx 50:44:41", "tx 50:44:45"])
+        self.assertEqual(self.sleeps, [0.1, 0.1])
+        commands.clear()
+        self.sleeps.clear()
+        cv.send_cec_volume(60, 50)
+        self.threads[1].target()
+        self.assertEqual(commands, ["tx 50:44:42", "tx 50:44:42", "tx 50:44:45"])
+
+    def test_handle_power_off_gated_and_sends_standby(self):
+        cv.HANDLE_POWER = False
+        cv.handle_power_off()
+        self.assertEqual(type(self).FakeProc.instances, [])
+        cv.HANDLE_POWER = True
+        type(self).FakeProc.script = [""]
+        cv.handle_power_off()
+        procs = type(self).FakeProc.instances
+        self.assertEqual(procs[0].inputs, ["standby 0\n"])
+        self.assertEqual(procs[0].cmd[:3], ["cec-client", "-s", "-o"])
+        type(self).FakeProc.script = [OSError("timeout")]
+        cv.handle_power_off()
+        self.assertTrue(type(self).FakeProc.instances[-1].killed)
+        self.popen_error = OSError("no cec-client")
+        cv.handle_power_off()                       # swallowed, logged
+
+    def test_switch_input_to_pi_sends_image_view_on_from_the_pi(self):
+        type(self).FakeProc.script = [""]
+        cv.switch_input_to_pi()
+        procs = type(self).FakeProc.instances
+        self.assertEqual(procs[0].inputs, ["image view on\n"])
+        self.assertIn("4", procs[0].cmd)
+        self.popen_error = OSError("no cec-client")
+        cv.switch_input_to_pi()                     # swallowed, logged
+
+    def test_warp_status(self):
+        type(self).FakeProc.script = ["Status: Connected\n"]
+        self.assertEqual(cv.warp_status(), "on")
+        type(self).FakeProc.script = ["Status: Disconnected\n"]
+        self.assertEqual(cv.warp_status(), "off")
+        type(self).FakeProc.script = [""]
+        self.assertEqual(cv.warp_status(), "off")
+        self.popen_error = FileNotFoundError("warp-cli not installed")
+        self.assertEqual(cv.warp_status(), "off")
+
+    def test_list_devices_parses_cec_client_output(self):
+        type(self).FakeProc.script = [
+            "cec-client version 6.0\nCopyright (C) 2024\n"
+            "  0.0.0.0  TV:  Toshiba\n  4.1.0.0  Playback device:  TubeHaus\ngarbage line\n"]
+        self.assertEqual(cv.list_devices(), [{"type": "TV", "name": "Toshiba"},
+                                             {"type": "Playback device", "name": "TubeHaus"}])
+        self.assertEqual(type(self).FakeProc.instances[0].inputs, ["devices\n"])
+        type(self).FakeProc.script = [""]
+        self.assertEqual(cv.list_devices(), [{"type": "unknown", "name": "No CEC devices found"}])
+        type(self).FakeProc.script = [OSError("timeout")]
+        self.assertEqual(cv.list_devices()[0]["type"], "unknown")
+        self.assertTrue(type(self).FakeProc.instances[-1].killed)
+        self.popen_error = OSError("no cec-client")
+        self.assertEqual(cv.list_devices(), [{"type": "error", "name": "cec-client not available"}])
+
+    def test_cec_client_cmd(self):
+        self.assertEqual(cv.cec_client_cmd(), ["cec-client", "-t", "p", "-o", cv.CEC_NAME])
+
+
+class CecParseTraffic(unittest.TestCase):
+    def setUp(self):
+        self.saved = (cv.vol, cv.mute, cv.action, cv.power_on, cv.AUTO_STANDBY_IDLE_SINCE,
+                      dict(cv.user_keymap), list(cv.cec_traffic), cv.HANDLE_POWER,
+                      cv.set_vol, cv.toggle_mute, cv.set_action, cv.switch_input_to_pi, cv.handle_power_off)
+        self.addCleanup(self.restore)
+        self.vol_calls, self.toggles, self.actions, self.switches, self.power_offs = [], [], [], [], []
+        cv.set_vol = lambda v: self.vol_calls.append(v)
+        cv.toggle_mute = lambda: self.toggles.append(1)
+        cv.set_action = lambda a, quality=None: self.actions.append(a)
+        cv.switch_input_to_pi = lambda: self.switches.append(1)
+        cv.handle_power_off = lambda: self.power_offs.append(1)
+        cv.cec_traffic = []
+        cv.user_keymap = {}
+        cv.AUTO_STANDBY_IDLE_SINCE = 12345.0
+        cv.power_on = True
+
+    def restore(self):
+        (cv.vol, cv.mute, cv.action, cv.power_on, cv.AUTO_STANDBY_IDLE_SINCE, user_keymap, traffic,
+         cv.HANDLE_POWER, cv.set_vol, cv.toggle_mute, cv.set_action, cv.switch_input_to_pi, cv.handle_power_off) = self.saved
+        cv.user_keymap.clear()
+        cv.user_keymap.update(user_keymap)
+        cv.cec_traffic[:] = traffic
+
+    def frame(self, payload):
+        cv.parse_traffic("TRAFFIC: [ 5 4 ] >> " + payload)
+
+    def test_non_frame_lines_are_only_buffered(self):
+        cv.parse_traffic("just chatter")
+        self.assertEqual(cv.cec_traffic, ["just chatter"])
+        self.assertEqual(cv.AUTO_STANDBY_IDLE_SINCE, 12345.0)   # not activity yet
+
+    def test_wrong_destination_and_bad_hex_are_ignored(self):
+        self.frame("01:44:41")                       # addressed to the TV, not the audio system
+        self.frame("05:ZZ:41")
+        self.assertEqual(self.vol_calls, [])
+        self.assertEqual(cv.AUTO_STANDBY_IDLE_SINCE, 12345.0)
+
+    def test_image_view_on_powers_and_switches(self):
+        self.frame("05:90")
+        self.assertTrue(cv.power_on)
+        self.assertEqual(self.switches, [1])
+        self.assertIsNone(cv.AUTO_STANDBY_IDLE_SINCE)
+
+    def test_standby_frame_powers_off(self):
+        self.frame("05:36")
+        self.assertFalse(cv.power_on)
+
+    def test_volume_and_mute_keys(self):
+        self.frame("05:44:41")
+        self.frame("05:44:42")
+        self.frame("05:44:43")
+        self.assertEqual(self.vol_calls, [cv.vol + cv.STEP, cv.vol - cv.STEP])
+        self.assertEqual(self.toggles, [1])
+
+    def test_track_and_navigation_keys(self):
+        self.frame("05:44:46")
+        self.frame("05:44:47")
+        self.frame("05:44:44")
+        self.frame("05:44:00")
+        self.assertEqual(self.actions, ["next", "prev", "play_pause", "select"])
+
+    def test_user_keymap_overrides_the_default(self):
+        cv.user_keymap = {0x41: "track_next"}
+        self.frame("05:44:41")
+        self.assertEqual(self.actions, ["next"])
+        self.assertEqual(self.vol_calls, [])
+
+    def test_unmapped_and_unknown_opcodes_do_nothing_but_count_as_activity(self):
+        self.frame("05:44:7F")
+        self.assertEqual(self.actions, [])
+        self.assertIsNone(cv.AUTO_STANDBY_IDLE_SINCE)
+        cv.AUTO_STANDBY_IDLE_SINCE = 999.0
+        self.frame("05:82:00")
+        self.assertEqual(self.vol_calls, [])
+        self.assertIsNone(cv.AUTO_STANDBY_IDLE_SINCE)
+
+    def test_power_off_key_needs_handle_power(self):
+        cv.HANDLE_POWER = False
+        self.frame("05:44:36")
+        self.assertTrue(cv.power_on)
+        self.assertEqual(self.power_offs, [])
+        cv.HANDLE_POWER = True
+        self.frame("05:44:36")
+        self.assertFalse(cv.power_on)
+        self.assertEqual(self.power_offs, [1])
+
+    def test_traffic_buffer_is_capped_at_100(self):
+        cv.cec_traffic = ["x%d" % i for i in range(100)]
+        cv.parse_traffic("newest")
+        self.assertEqual(len(cv.cec_traffic), 100)
+        self.assertEqual(cv.cec_traffic[0], "x1")
+        self.assertEqual(cv.cec_traffic[-1], "newest")
+
+
+class CecAutoStandby(unittest.TestCase):
+    class FakeStop:
+        def __init__(self, waits):
+            self.waits = list(waits)
+
+        def wait(self, timeout=None):
+            return self.waits.pop(0)
+
+        def is_set(self):
+            return False
+
+    def setUp(self):
+        self.saved = (cv.stop, dict(cv.settings), cv.AUTO_STANDBY_IDLE_SINCE, cv.power_on, cv.AUTO_STANDBY_MIN, cv.handle_power_off)
+        self.addCleanup(self.restore)
+        self.power_offs = []
+        cv.handle_power_off = lambda: self.power_offs.append(1)
+        cv.power_on = True
+
+    def restore(self):
+        cv.stop, settings, cv.AUTO_STANDBY_IDLE_SINCE, cv.power_on, cv.AUTO_STANDBY_MIN, cv.handle_power_off = self.saved
+        cv.settings.clear()
+        cv.settings.update(settings)
+
+    def test_standby_after_the_idle_threshold(self):
+        cv.settings["auto_standby_minutes"] = 1
+        cv.AUTO_STANDBY_IDLE_SINCE = cv.time.time() - 61
+        cv.stop = self.FakeStop([False, True])
+        cv.auto_standby_watchdog()
+        self.assertEqual(self.power_offs, [1])
+        self.assertFalse(cv.power_on)
+        self.assertIsNone(cv.AUTO_STANDBY_IDLE_SINCE)   # reset, so it fires once
+
+    def test_disabled_and_not_yet_idle_do_not_fire(self):
+        cv.settings["auto_standby_minutes"] = 0
+        cv.AUTO_STANDBY_MIN = 0
+        cv.AUTO_STANDBY_IDLE_SINCE = cv.time.time() - 61
+        cv.stop = self.FakeStop([False, False, True])
+        cv.auto_standby_watchdog()
+        self.assertEqual(self.power_offs, [])
+        self.assertTrue(cv.power_on)
+        cv.settings["auto_standby_minutes"] = 0
+        cv.AUTO_STANDBY_MIN = 2
+        cv.AUTO_STANDBY_IDLE_SINCE = cv.time.time() - 30     # env fallback, threshold not reached
+        cv.stop = self.FakeStop([False, True])
+        cv.auto_standby_watchdog()
+        self.assertEqual(self.power_offs, [])
+
+    def test_no_idle_timestamp_means_no_standby(self):
+        cv.settings["auto_standby_minutes"] = 1
+        cv.AUTO_STANDBY_IDLE_SINCE = None
+        cv.stop = self.FakeStop([False, True])
+        cv.auto_standby_watchdog()
+        self.assertEqual(self.power_offs, [])
+
+
+class CecHandlerOptions(unittest.TestCase):
+    class Fake:
+        def __init__(self, headers=None, body=b""):
+            import io as _io
+            self.headers = headers or {}
+            self.rfile = _io.BytesIO(body)
+            self.code, self.hdrs = None, {}
+
+        def send_response(self, code):
+            self.code = code
+
+        def send_header(self, k, v):
+            self.hdrs[k] = v
+
+        def end_headers(self):
+            pass
+
+        def _cors(self):
+            return cv.Handler._cors(self)
+
+    def test_do_options_answers_cors(self):
+        f = self.Fake()
+        cv.Handler.do_OPTIONS(f)
+        self.assertEqual(f.code, 204)
+        self.assertEqual(f.hdrs["Access-Control-Allow-Origin"], "*")
+        self.assertEqual(f.hdrs["Access-Control-Allow-Methods"], "GET,POST,OPTIONS")
+        self.assertEqual(f.hdrs["Access-Control-Allow-Headers"], "*")
+
+    def test_read_body(self):
+        self.assertEqual(cv.Handler._read_body(self.Fake({"Content-Length": "5"}, b"hello")), b"hello")
+        self.assertEqual(cv.Handler._read_body(self.Fake({"Content-Length": "0"}, b"hello")), b"")
+        self.assertEqual(cv.Handler._read_body(self.Fake({}, b"hello")), b"")
+
+    def test_log_message_is_silent(self):
+        import contextlib
+        import io
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            cv.Handler.log_message(self.Fake(), "GET /volume", 200, 1)
+        self.assertEqual(buf.getvalue(), "")
+
+
 if __name__ == "__main__":
     unittest.main()

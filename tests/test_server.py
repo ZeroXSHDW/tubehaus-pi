@@ -6359,5 +6359,292 @@ class MusicSongOf(unittest.TestCase):
         self.assertEqual(self.opened, ["MPREa0", "MPREa1", "MPREa2"])
 
 
+class RedirectRequestGuard(unittest.TestCase):
+    def redirect(self, newurl, code=302):
+        import io as _io
+        req = ts.urllib.request.Request("https://www.youtube.com/watch?v=aaaaaaaaaaa")
+        return ts._GoogleOnly().redirect_request(req, _io.BytesIO(b""), code, "Found", {}, newurl)
+
+    def test_google_redirects_pass_through(self):
+        got = self.redirect("https://rr1---sn.googlevideo.com/videoplayback?id=1")
+        self.assertEqual(got.full_url, "https://rr1---sn.googlevideo.com/videoplayback?id=1")
+        self.assertEqual(got.get_method(), "GET")
+
+    def test_other_sites_are_refused_with_the_original_code(self):
+        for url in ("https://evil.example/x", "http://rr1.googlevideo.com/x",
+                    "https://youtube.com@evil.example/x", "ftp://www.youtube.com/x"):
+            with self.assertRaises(urllib.error.HTTPError) as cm:
+                self.redirect(url)
+            self.assertEqual(cm.exception.code, 302, url)
+            self.assertIn("refused", str(cm.exception))
+
+
+class HandlerOptionsHead(unittest.TestCase):
+    class Fake(ts.H):
+        def __init__(self, path, command="GET"):
+            import io as _io
+            self.path, self.command = path, command
+            self.headers = {}
+            self.request_version = "HTTP/1.1"
+            self.client_address = ("127.0.0.1", 1234)
+            self.wfile = _io.BytesIO()
+            self._headers_buffer = []
+            self.code, self.hdrs = None, {}
+
+        def send_response(self, code):
+            self.code = code
+
+        def send_header(self, k, v):
+            self.hdrs[k] = v
+
+        def end_headers(self):
+            return ts.H.end_headers(self)
+
+        def basic_guard(self, p):
+            return ts.H.basic_guard(self, p)
+
+    def test_options_personal_path_gets_no_cors(self):
+        f = self.Fake("/api/p/yt/lib")
+        ts.H.do_OPTIONS(f)
+        self.assertEqual(f.code, 204)
+        self.assertEqual(f.hdrs["Content-Length"], "0")
+        self.assertNotIn("Access-Control-Allow-Origin", f.hdrs)
+
+    def test_options_public_path_gets_cors(self):
+        f = self.Fake("/api/p/health")
+        ts.H.do_OPTIONS(f)
+        self.assertEqual(f.code, 204)
+        self.assertEqual(f.hdrs["Access-Control-Allow-Origin"], "*")
+        self.assertEqual(f.hdrs["Access-Control-Allow-Methods"], "GET, POST, OPTIONS")
+        self.assertEqual(f.hdrs["Access-Control-Allow-Headers"], "Content-Type")
+        self.assertEqual(f.hdrs["Access-Control-Max-Age"], "86400")
+
+    def test_head_non_live_has_no_content_type(self):
+        f = self.Fake("/api/v1/videos/aaaaaaaaaaa", "HEAD")
+        ts.H.do_HEAD(f)
+        self.assertEqual(f.code, 200)
+        self.assertEqual(f.hdrs["Connection"], "close")
+        self.assertNotIn("Content-Type", f.hdrs)
+        self.assertEqual(f.wfile.getvalue(), b"\r\n")   # only the header terminator from end_headers
+
+    def test_head_live_playlist_and_segment_types(self):
+        f = self.Fake("/api/p/live/aaaaaaaaaaa.m3u8", "HEAD")
+        ts.H.do_HEAD(f)
+        self.assertEqual(f.hdrs["Content-Type"], "application/vnd.apple.mpegurl")
+        self.assertEqual(f.hdrs["Access-Control-Allow-Origin"], "*")   # from H.end_headers
+        f = self.Fake("/api/p/live/s/abc123.ts", "HEAD")
+        ts.H.do_HEAD(f)
+        self.assertEqual(f.hdrs["Content-Type"], "video/mp2t")
+
+    def test_log_message_is_silent(self):
+        import contextlib
+        import io as _io
+        buf = _io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            ts.H.log_message(self.Fake("/"), "GET /", 200, 1)
+        self.assertEqual(buf.getvalue(), "")
+
+
+class HandleOneRequestWrap(unittest.TestCase):
+    class Fake:
+        def __init__(self):
+            self.command, self.path = "GET", "/api/p/health"
+            self.close_connection = False
+
+    def setUp(self):
+        self.saved = ts.BaseHTTPRequestHandler.handle_one_request
+        self.addCleanup(lambda: setattr(ts.BaseHTTPRequestHandler, "handle_one_request", self.saved))
+
+    def test_success_value_passes_through(self):
+        ts.BaseHTTPRequestHandler.handle_one_request = lambda self: "RET"
+        f = self.Fake()
+        self.assertEqual(ts.H.handle_one_request(f), "RET")
+        self.assertFalse(f.close_connection)
+
+    def test_unhandled_exception_closes_and_is_logged_not_raised(self):
+        def boom(self):
+            raise RuntimeError("kaboom")
+        ts.BaseHTTPRequestHandler.handle_one_request = boom
+        f = self.Fake()
+        self.assertIsNone(ts.H.handle_one_request(f))
+        self.assertTrue(f.close_connection)
+
+    def test_broken_pipe_closes_quietly(self):
+        def boom(self):
+            raise BrokenPipeError("gone")
+        ts.BaseHTTPRequestHandler.handle_one_request = boom
+        f = self.Fake()
+        self.assertIsNone(ts.H.handle_one_request(f))
+        self.assertTrue(f.close_connection)
+
+
+class ServerSlots(unittest.TestCase):
+    class FakeReq:
+        def __init__(self):
+            self.sent = []
+
+        def sendall(self, data):
+            self.sent.append(data)
+
+        def shutdown(self, how):
+            pass
+
+        def close(self):
+            pass
+
+    def make_server(self):
+        srv = object.__new__(ts.Server)
+        srv.slots = ts.threading.BoundedSemaphore(1)
+        return srv
+
+    def slot_free(self, srv):
+        got = srv.slots.acquire(blocking=False)
+        if got:
+            srv.slots.release()
+        return got
+
+    def test_busy_server_answers_503_without_a_thread(self):
+        srv = self.make_server()
+        srv.slots.acquire()
+        req = self.FakeReq()
+        try:
+            ts.Server.process_request(srv, req, ("1.2.3.4", 1234))
+        finally:
+            srv.slots.release()
+        sent = b"".join(req.sent)
+        self.assertTrue(sent.startswith(b"HTTP/1.1 503 Service Unavailable"))
+        self.assertIn(b"Retry-After: 10", sent)
+        self.assertTrue(sent.endswith(ts.Server.BUSY))
+
+    def test_slot_is_acquired_on_accept_and_released_by_the_worker(self):
+        import socketserver as _ss
+        srv = self.make_server()
+        mixin = _ss.ThreadingMixIn
+        saved = (mixin.process_request, mixin.process_request_thread)
+        self.addCleanup(lambda: (setattr(mixin, "process_request", saved[0]),
+                                 setattr(mixin, "process_request_thread", saved[1])))
+        calls = []
+        mixin.process_request = lambda self, req, addr: calls.append(("accept", req, addr))
+        mixin.process_request_thread = lambda self, req, addr: calls.append(("thread", req, addr))
+        req = self.FakeReq()
+        ts.Server.process_request(srv, req, ("1.2.3.4", 5))
+        self.assertFalse(self.slot_free(srv))          # the one slot is held
+        ts.Server.process_request_thread(srv, req, ("1.2.3.4", 5))
+        self.assertTrue(self.slot_free(srv))
+        self.assertEqual([c[0] for c in calls], ["accept", "thread"])
+
+    def test_slot_is_released_even_when_the_worker_crashes(self):
+        import socketserver as _ss
+        srv = self.make_server()
+        mixin = _ss.ThreadingMixIn
+        saved = mixin.process_request_thread
+        self.addCleanup(lambda: setattr(mixin, "process_request_thread", saved))
+
+        def boom(self, req, addr):
+            raise RuntimeError("worker died")
+        mixin.process_request_thread = boom
+        srv.slots.acquire()
+        with self.assertRaises(RuntimeError):
+            ts.Server.process_request_thread(srv, self.FakeReq(), ("1.2.3.4", 5))
+        self.assertTrue(self.slot_free(srv))
+
+
+class PlaylistStreamSSE(unittest.TestCase):
+    class Fake:
+        def __init__(self):
+            import io as _io
+            self.path, self.command = "/api/p/api/playlist/stream", "GET"
+            self.headers = {}
+            self.client_address = ("127.0.0.1", 1234)
+            self.wfile = _io.BytesIO()
+            self.code, self.hdrs = None, {}
+
+        def qs(self):
+            return {k: v[0] for k, v in ts.urllib.parse.parse_qs(ts.urllib.parse.urlsplit(self.path).query).items()}
+
+        def client_ip(self):
+            return ts.H.client_ip(self)
+
+        def basic_guard(self, p):
+            return ts.H.basic_guard(self, p)
+
+        def cross_site(self, p):
+            return ts.H.cross_site(self, p)
+
+        def needs_sign_in(self, p):
+            return ts.H.needs_sign_in(self, p)
+
+        def over_limit(self, p):
+            return ts.H.over_limit(self, p)
+
+        def send(self, code, obj):
+            return ts.H.send(self, code, obj)
+
+        def send_response(self, code):
+            self.code = code
+
+        def send_header(self, k, v):
+            self.hdrs[k] = v
+
+        def end_headers(self):
+            pass
+
+    def setUp(self):
+        self.saved = (ts.ACCOUNTS, ts._playlist_load, ts._playlist_enrich, ts.rate_ok, ts.viewer_admit, ts.stat, list(ts.playlist_subs))
+        self.addCleanup(self.restore)
+        ts.ACCOUNTS = False
+        ts._playlist_load = lambda: ["aaaaaaaaaaa"]
+        ts._playlist_enrich = lambda items: {}
+        ts.rate_ok = lambda ip: True
+        ts.viewer_admit = lambda ip: True
+        ts.stat = lambda *a, **k: None
+        with ts.playlist_subs_lock:
+            ts.playlist_subs.clear()
+
+    def restore(self):
+        (ts.ACCOUNTS, ts._playlist_load, ts._playlist_enrich, ts.rate_ok, ts.viewer_admit, ts.stat, subs) = self.saved
+        with ts.playlist_subs_lock:
+            ts.playlist_subs[:] = subs
+
+    def test_stream_sends_the_initial_event_and_unsubscribes_on_close(self):
+        import _thread
+        f = self.Fake()
+        done, errors = [], []
+
+        def run():
+            try:
+                ts.H.do_GET(f)
+            except Exception as ex:                       # surfaced by the asserts below
+                errors.append(ex)
+            finally:
+                done.append(1)
+        _thread.start_new_thread(run, ())
+        q = None
+        for _ in range(200):
+            with ts.playlist_subs_lock:
+                if ts.playlist_subs:
+                    q = ts.playlist_subs[0]
+                    break
+            if done:
+                break
+            ts.time.sleep(0.01)
+        self.assertIsNotNone(q, "the stream never subscribed")
+        self.assertEqual(errors, [])
+        q.put(None)                                       # the subscriber going away
+        for _ in range(200):
+            if done:
+                break
+            ts.time.sleep(0.01)
+        self.assertEqual(done, [1])
+        self.assertEqual(errors, [])
+        self.assertEqual(f.code, 200)
+        self.assertEqual(f.hdrs["Content-Type"], "text/event-stream")
+        body = f.wfile.getvalue()
+        self.assertIn(b"event: init", body)
+        self.assertIn(b'"aaaaaaaaaaa"', body)
+        with ts.playlist_subs_lock:
+            self.assertEqual(ts.playlist_subs, [])
+
+
 if __name__ == "__main__":
     unittest.main()

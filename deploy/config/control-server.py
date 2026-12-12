@@ -26,7 +26,7 @@ HTML_BYTES = HTML_CONTENT.encode("utf-8")
 
 
 def log(msg):
-    print("[control-server %s] %s" % time.strftime("%H:%M:%S"), msg, flush=True)
+    print("[control-server %s] %s" % (time.strftime("%H:%M:%S"), msg), flush=True)
 
 
 def _th(path, method="GET", body=None, retries=3, base_delay=500):
