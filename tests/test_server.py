@@ -3842,5 +3842,190 @@ class MusicApi(unittest.TestCase):
         self.assertEqual((code, out), (200, {"id": "MPREb12345678"}))
 
 
+class Paged(unittest.TestCase):
+    KEY = ("test-kind", ("k1", "en"))
+
+    def setUp(self):
+        with ts.eng_pages_lk:
+            ts.eng_pages.pop(self.KEY, None)
+        self.calls = []
+
+    def tearDown(self):
+        with ts.eng_pages_lk:
+            ts.eng_pages.pop(self.KEY, None)
+
+    def first(self):
+        self.calls.append("first")
+        return ["a", "b"], "tok1"
+
+    def more(self, tok):
+        self.calls.append(("more", tok))
+        return {"tok1": (["c", "d"], "tok2"), "tok2": (["e"], None)}[tok]
+
+    def test_pages_walk_tokens_and_reuse_them(self):
+        self.assertEqual(ts._paged("test-kind", ("k1", "en"), 1, self.first, self.more), ["a", "b"])
+        self.assertEqual(ts._paged("test-kind", ("k1", "en"), 2, self.first, self.more), ["c", "d"])
+        self.assertEqual(ts._paged("test-kind", ("k1", "en"), 3, self.first, self.more), ["e"])
+        self.assertEqual(self.calls, ["first", ("more", "tok1"), ("more", "tok2")])
+
+    def test_cold_cache_walks_from_the_start(self):
+        self.assertEqual(ts._paged("test-kind", ("k1", "en"), 3, self.first, self.more), ["e"])
+        self.assertEqual(self.calls, ["first", ("more", "tok1"), ("more", "tok2")])
+
+    def test_beyond_the_end_is_empty_not_a_crash(self):
+        self.assertEqual(ts._paged("test-kind", ("k1", "en"), 9, self.first, self.more), [])
+        self.assertEqual(ts._paged("test-kind", ("k1", "en"), 99, self.first, self.more), [])
+
+    def test_page_below_one_is_page_one(self):
+        self.assertEqual(ts._paged("test-kind", ("k1", "en"), 0, self.first, self.more), ["a", "b"])
+
+
+class EngPlaylistMix(unittest.TestCase):
+    UC = "UC" + "a" * 22
+
+    def test_playlist_header_and_index_backfill(self):
+        orig_paged, orig_call = ts._paged, ts.it_call
+        seen = {}
+        def fake_paged(kind, key, page, first, more, mp=20):
+            seen.update(kind=kind, page=page)
+            return [{"type": "video", "videoId": "dQw4w9WgXcQ", "index": None},
+                    {"type": "video", "videoId": "abc123XYZ_-", "index": 7},
+                    {"type": "channel", "videoId": "nope"}]
+        header = {"header": {"playlistHeaderRenderer": {
+                      "title": {"runs": [{"text": "Old Title"}]},
+                      "ownerText": {"runs": [{"text": "DJ Owner", "navigationEndpoint": {"browseEndpoint": {"browseId": self.UC}}}]},
+                      "numVideosText": {"simpleText": "42 videos"}}},
+                  "metadata": {"playlistMetadataRenderer": {"title": "Meta Title", "description": "Desc <b>x</b>"}}}
+        ts._paged = fake_paged
+        ts.it_call = lambda *a, **k: header
+        try:
+            got = ts.eng_playlist("PLabcdefghijklmnopqrst", {"page": "2"}, "en", "US")
+        finally:
+            ts._paged, ts.it_call = orig_paged, orig_call
+        self.assertEqual(seen["page"], 2)
+        self.assertEqual(got["title"], "Meta Title")
+        self.assertEqual((got["author"], got["authorId"], got["authorUrl"]), ("DJ Owner", self.UC, "/channel/" + self.UC))
+        self.assertEqual(got["videoCount"], 42)
+        self.assertEqual([v["videoId"] for v in got["videos"]], ["dQw4w9WgXcQ", "abc123XYZ_-"])   # channel dropped
+        self.assertEqual([v["index"] for v in got["videos"]], [100, 7])                            # page 2 backfill, existing kept
+        self.assertEqual(got["playlistThumbnail"], "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg")
+        self.assertEqual(got["descriptionHtml"], "Desc &lt;b&gt;x&lt;/b&gt;")
+
+    def test_missing_playlist_is_404(self):
+        orig_call = ts.it_call
+        with ts.eng_pages_lk:
+            ts.eng_pages.pop(("playlist", ("missingPL1234567", "en")), None)
+        ts.it_call = lambda *a, **k: {"alerts": [{"alertRenderer": {"text": {"runs": [{"text": "Playlist unavailable"}]}}}]}
+        try:
+            with self.assertRaises(ts.EngError) as cm:
+                ts.eng_playlist("missingPL1234567", {}, "en", "US")
+            self.assertEqual(cm.exception.code, 404)
+        finally:
+            ts.it_call = orig_call
+            with ts.eng_pages_lk:
+                ts.eng_pages.pop(("playlist", ("missingPL1234567", "en")), None)
+
+    def test_mix_reads_watch_playlist_and_empty_is_404(self):
+        orig_call = ts.it_call
+        plvid = {"videoId": "dQw4w9WgXcQ", "title": {"runs": [{"text": "Song One"}]},
+                 "shortBylineText": {"runs": [{"text": "Chan"}]}, "lengthText": "3:00"}
+        body_seen = {}
+        def fake(ep, body, **kw):
+            body_seen.update(body)
+            return {"contents": {"twoColumnWatchNextResults": {"playlist": {"playlist": {
+                "title": {"simpleText": "My Mix"}, "contents": [{"playlistVideoRenderer": plvid}]}}}}}
+        ts.it_call = fake
+        try:
+            got = ts.eng_mix("RDdQw4w9WgXcQ", "en", "US")
+            self.assertEqual(body_seen.get("videoId"), "dQw4w9WgXcQ")     # RD<id> mix seed
+            self.assertEqual((got["title"], [v["title"] for v in got["videos"]]), ("My Mix", ["Song One"]))
+            ts.it_call = lambda *a, **k: {"contents": {}}
+            with self.assertRaises(ts.EngError) as cm:
+                ts.eng_mix("RDdQw4w9WgXcQ", "en", "US")
+            self.assertEqual(cm.exception.code, 404)
+        finally:
+            ts.it_call = orig_call
+
+
+class EngCommunitySearch(unittest.TestCase):
+    UC = "UC" + "a" * 22
+
+    def test_community_continuation_posts(self):
+        orig_call = ts.it_call
+        post = {"backstagePostRenderer": {"postId": "post1",
+                "contentText": {"runs": [{"text": "Hello "}, {"text": "site", "navigationEndpoint": {"urlEndpoint": {"url": "https://example.com/?a=1&b=2"}}}]},
+                "publishedTimeText": {"runs": [{"text": "3 days ago"}]}, "voteCount": {"simpleText": "12"}}}
+        ts.it_call = lambda *a, **k: {"onResponseReceivedActions": [
+            {"appendContinuationItemsAction": {"continuationItems": [post, post]}}]}
+        try:
+            got = ts.eng_community(self.UC, {"continuation": "tok"}, "en", "US")
+        finally:
+            ts.it_call = orig_call
+        self.assertEqual(got["authorId"], self.UC)
+        self.assertEqual(len(got["comments"]), 1)                        # duplicate post dropped
+        c = got["comments"][0]
+        self.assertEqual(c["contentHtml"], 'Hello <a href="https://example.com/?a=1&amp;b=2">site</a>')
+        self.assertEqual((c["likeCount"], c["commentId"]), (12, "post1"))
+
+    def test_channel_search_empty_query_and_first_page(self):
+        self.assertEqual(ts.eng_channel_search(self.UC, {}, "en", "US"), [])
+        orig_browse, orig_sel = ts._ch_browse, ts._sel_tab
+        key = ("chsearch", (self.UC, "cats", "en"))
+        with ts.eng_pages_lk:
+            ts.eng_pages.pop(key, None)
+        ts._ch_browse = lambda ucid, hl, gl, params=None, q=None: {"metadata": {"channelMetadataRenderer": {"title": "Chan"}}}
+        ts._sel_tab = lambda d: {"videoRenderer": {"videoId": "dQw4w9WgXcQ", "title": {"runs": [{"text": "Cat Video"}]}}}
+        try:
+            got = ts.eng_channel_search(self.UC, {"q": "cats"}, "en", "US")
+        finally:
+            ts._ch_browse, ts._sel_tab = orig_browse, orig_sel
+            with ts.eng_pages_lk:
+                ts.eng_pages.pop(key, None)
+        self.assertEqual([v["title"] for v in got], ["Cat Video"])
+        self.assertEqual(got[0]["author"], "Chan")
+
+
+class MusicSearch(unittest.TestCase):
+    def row(self, bid, page_type, title, sub):
+        return {"musicResponsiveListItemRenderer": {
+            "navigationEndpoint": {"browseEndpoint": {"browseId": bid,
+                "browseEndpointContextSupportedConfigs": {"browseEndpointContextMusicConfig": {"pageType": page_type}}}},
+            "flexColumns": [{"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": title}]}}},
+                            {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": sub}]}}}],
+            "thumbnail": {"musicThumbnailRenderer": {"thumbnail": {"thumbnails": [{"url": "https://i.ytimg.com/x.jpg", "width": 60, "height": 60}]}}}}}
+
+    def test_kinds_filtered_and_songs_pass_through(self):
+        orig_call, orig_songs, orig_first = ts.yt_call, ts.music_songs_for, ts.music_songs_first_from_albums
+        def fake_call(ep, body, **kw):
+            if body.get("params") == ts.M_ARTISTS:
+                return {"contents": [self.row("UC" + "a" * 22, "MUSIC_PAGE_TYPE_ARTIST", "The Artist", "Artist • 1M"),
+                                      self.row("MPREb12345678", "MUSIC_PAGE_TYPE_ALBUM", "Wrong Kind Here", "Album")]}
+            return {"contents": [self.row("MPREb12345678", "MUSIC_PAGE_TYPE_ALBUM", "The Album", "Album • Artist"),
+                                  self.row("UC" + "b" * 22, "MUSIC_PAGE_TYPE_ARTIST", "Wrong Kind Here", "Artist")]}
+        ts.yt_call = fake_call
+        ts.music_songs_for = lambda q, hl, region: [{"id": "dQw4w9WgXcQ", "title": "Song"}]
+        ts.music_songs_first_from_albums = lambda q, artists, albums, songs, hl, region: songs
+        try:
+            got = ts.music_search("hello", "en", "US")
+        finally:
+            ts.yt_call, ts.music_songs_for, ts.music_songs_first_from_albums = orig_call, orig_songs, orig_first
+        self.assertEqual([a["title"] for a in got["artists"]], ["The Artist"])
+        self.assertEqual([a["title"] for a in got["albums"]], ["The Album"])
+        self.assertEqual(got["songs"], [{"id": "dQw4w9WgXcQ", "title": "Song"}])
+
+    def test_failing_parts_degrade_to_empty(self):
+        orig_call, orig_songs, orig_first = ts.yt_call, ts.music_songs_for, ts.music_songs_first_from_albums
+        def boom(*a, **k):
+            raise RuntimeError("down")
+        ts.yt_call = boom
+        ts.music_songs_for = boom
+        ts.music_songs_first_from_albums = lambda q, a, b, s, hl, region: s
+        try:
+            got = ts.music_search("hello", "en", "US")
+        finally:
+            ts.yt_call, ts.music_songs_for, ts.music_songs_first_from_albums = orig_call, orig_songs, orig_first
+        self.assertEqual(got, {"artists": [], "albums": [], "songs": []})
+
+
 if __name__ == "__main__":
     unittest.main()
