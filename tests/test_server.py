@@ -5091,5 +5091,551 @@ class EngSabrCases(unittest.TestCase):
         self.assertEqual(sleeps, [0.5, 0.5])
 
 
+class LiveSegmentRetry(unittest.TestCase):
+    VID = "dQw4w9WgXcQ"
+    PLAYLIST = "https://rr1.googlevideo.com/api/hls/itag/98/playlist.m3u8"
+    SEG_URL = "https://rr1.googlevideo.com/videoplayback/id/dQw4w9WgXcQxyz/itag/98/goap/sq/41/seg.ts"
+
+    def setUp(self):
+        self.saved = (ts.live_entry, ts.YT, ts.time.sleep)
+        self.addCleanup(self.restore)
+        self.forces, self.sleeps = [], []
+
+        def fake_entry(vid, force=False):
+            self.forces.append(force)
+            return {"variants": {"98": (None, self.PLAYLIST)}}
+        ts.live_entry = fake_entry
+        ts.time.sleep = lambda s: self.sleeps.append(s)
+
+    def restore(self):
+        ts.live_entry, ts.YT, ts.time.sleep = self.saved
+
+    def playlist(self, last):
+        lines = ["#EXTM3U"]
+        for sq in range(last - 2, last + 1):
+            lines.append("https://rr1.googlevideo.com/videoplayback/id/%sxyz/itag/98/sq/%d/x.ts" % (self.VID, sq))
+        return ("\n".join(lines) + "\n").encode()
+
+    def install_yt(self, playlists):
+        outer = self
+
+        class Resp:
+            def __init__(self, body):
+                self._body = body
+
+            def read(self):
+                return self._body
+
+        self.seg_resp = Resp(b"SEGMENT")
+        self.seg_urls = []
+        queue = list(playlists)
+
+        class FakeYT:
+            def open(self, req, timeout=None):
+                if isinstance(req, str):
+                    out = queue.pop(0)
+                    if isinstance(out, Exception):
+                        raise out
+                    return Resp(out)
+                outer.seg_urls.append(req.full_url)
+                return outer.seg_resp
+        ts.YT = FakeYT()
+
+    def test_unparseable_url_returns_none_without_resolving(self):
+        ts.live_entry = lambda *a, **k: (_ for _ in ()).throw(AssertionError("must not resolve"))
+        ts.YT = type("Y", (), {"open": lambda s, *a, **k: (_ for _ in ()).throw(AssertionError("must not fetch"))})()
+        self.assertIsNone(ts.live_segment_retry("https://example.com/nope.ts", 403))
+
+    def test_recovers_through_the_current_playlist_template(self):
+        self.install_yt([self.playlist(42)])
+        got = ts.live_segment_retry(self.SEG_URL, 403)
+        self.assertIs(got, self.seg_resp)
+        self.assertEqual(self.forces, [True])              # a 403 forces one re-resolve
+        self.assertEqual(self.sleeps, [])
+        self.assertEqual(len(self.seg_urls), 1)
+        self.assertIn("/sq/41/", self.seg_urls[0])
+        self.assertNotIn("/sq/42/", self.seg_urls[0])
+
+    def test_segment_not_produced_yet_waits_then_recovers(self):
+        self.install_yt([self.playlist(40), self.playlist(42)])
+        got = ts.live_segment_retry(self.SEG_URL, 500)
+        self.assertIs(got, self.seg_resp)
+        self.assertEqual(self.forces, [False, False])
+        self.assertEqual(self.sleeps, [1])                 # min(3, 41 - 40)
+
+    def test_mid_retry_403_forces_a_reresolve_once(self):
+        import io as _io
+        err = urllib.error.HTTPError(self.PLAYLIST, 403, "Forbidden", {}, _io.BytesIO(b""))
+        self.install_yt([err, self.playlist(42)])
+        got = ts.live_segment_retry(self.SEG_URL, 500)
+        self.assertIs(got, self.seg_resp)
+        self.assertEqual(self.forces, [False, True])
+        self.assertEqual(self.sleeps, [1])
+
+    def test_exhausted_attempts_return_none(self):
+        self.install_yt([OSError("down"), OSError("down"), OSError("down")])
+        self.assertIsNone(ts.live_segment_retry(self.SEG_URL, 500))
+        self.assertEqual(self.forces, [False, False, False])
+        self.assertEqual(self.sleeps, [1, 1, 1])
+        self.assertEqual(self.seg_urls, [])
+
+
+class LivePullWatchWorker(unittest.TestCase):
+    VID = "dQw4w9WgXcQ"
+
+    class FakePool:
+        def __init__(self, fn):
+            self.fn = fn
+            self.urls = []
+
+        def get(self, url, timeout=30):
+            self.urls.append(url)
+            return self.fn(url)
+
+    def setUp(self):
+        self.saved = (ts.GV_POOL, ts.live_entry, ts.time.sleep)
+        self.addCleanup(self.restore)
+        self.sleeps = []
+        ts.time.sleep = lambda s: self.sleeps.append(s)
+
+    def restore(self):
+        ts.GV_POOL, ts.live_entry, ts.time.sleep = self.saved
+
+    def make_pull(self):
+        started = []
+
+        class FakeThread:
+            def __init__(self, target=None, name=None, args=(), daemon=None):
+                self.target, self.name, self.args = target, name, args
+                self.started = False
+                started.append(self)
+
+            def start(self):
+                self.started = True
+        orig = ts.threading.Thread
+        ts.threading.Thread = FakeThread
+        try:
+            pull = ts.LivePull(self.VID, "98")
+        finally:
+            ts.threading.Thread = orig
+        return pull, started
+
+    def test_construction_starts_watch_and_workers(self):
+        pull, started = self.make_pull()
+        self.assertEqual(len(started), 1 + ts.PULL_WORKERS)
+        self.assertTrue(all(t.started for t in started))
+        self.assertEqual(started[0].target, pull.watch)
+        self.assertEqual(started[1].target, pull.worker)
+
+    def test_watch_polls_playlist_and_queues_backfill(self):
+        pull, _ = self.make_pull()
+        text = ("#EXTM3U\n#EXT-X-DISCONTINUITY-SEQUENCE:7\n"
+                "#EXTINF:1.0,\nhttps://rr1/videoplayback/id/v/itag/98/sq/40/x.ts\n"
+                "#EXTINF:1.0,\nhttps://rr1/videoplayback/id/v/itag/98/sq/41/x.ts\n"
+                "#EXT-X-DISCONTINUITY\n"
+                "#EXTINF:2.0,\nhttps://rr1/videoplayback/id/v/itag/98/sq/42/x.ts\n")
+        ts.live_entry = lambda vid, force=False: {"variants": {"98": (None, "https://rr1/pl")}}
+        ts.GV_POOL = self.FakePool(lambda url: (200, "text/plain", text.encode()))
+
+        def stop(s):
+            self.sleeps.append(s)
+            raise KeyboardInterrupt
+        ts.time.sleep = stop
+        with self.assertRaises(KeyboardInterrupt):
+            pull.watch()
+        self.assertEqual(pull.last, 42)
+        self.assertTrue(pull.tmpl.endswith("/sq/42/x.ts"))
+        self.assertEqual(pull.meta[40], {"dur": 1.0, "disc": False, "dseq": 7})
+        self.assertEqual(pull.meta[42], {"dur": 2.0, "disc": True, "dseq": 8})
+        self.assertEqual(pull.queued, 42)
+        self.assertEqual(pull.q.qsize(), 41 + 3)           # backfill 2..42 plus 43..45 ahead of the edge
+        items = [pull.q.get_nowait() for _ in range(pull.q.qsize())]
+        self.assertIn((1, 2), items)
+        self.assertIn((1, 42), items)
+        self.assertIn((2, 45), items)
+
+    def test_worker_fetches_once_and_skips_duplicates(self):
+        pull, _ = self.make_pull()
+        pull.tmpl, pull.last = "https://rr1/videoplayback/itag/98/sq/42/x.ts", 42
+        ts.GV_POOL = self.FakePool(lambda url: (200, None, b"BODY"))
+        pull.q.put((1, 41))
+        pull.q.put((1, 41))
+        pull.q.put((9, -1))
+        pull.worker()
+        self.assertEqual(pull.segs[41], ("video/mp2t", b"BODY"))
+        self.assertEqual(pull.stats["pulled"], 1)
+        self.assertEqual(len(ts.GV_POOL.urls), 1)
+        self.assertIn("/sq/41/", ts.GV_POOL.urls[0])
+        self.assertEqual(pull.inflight, set())
+        self.assertEqual(self.sleeps, [])
+
+    def test_worker_retries_with_backoff_then_requeues_failed_segment(self):
+        pull, _ = self.make_pull()
+        pull.tmpl, pull.last = "https://rr1/videoplayback/itag/98/sq/42/x.ts", 42
+        answers = iter([(500, None, b"")] * 8 + [(200, "video/mp2t", b"OKSEG")])
+        ts.GV_POOL = self.FakePool(lambda url: next(answers))
+        pull.q.put((1, 42))
+        pull.q.put((9, -1))
+        pull.worker()
+        self.assertEqual(pull.segs[42], ("video/mp2t", b"OKSEG"))
+        self.assertEqual(pull.stats["retry"], 8)
+        self.assertEqual(pull.stats["fail"], 1)
+        self.assertEqual(pull.stats["pulled"], 1)
+        self.assertEqual([round(s, 2) for s in self.sleeps], [0.2, 0.4, 0.6, 0.8, 1.0, 1.2, 1.4, 1.6])
+
+    def test_worker_403_forces_reresolve(self):
+        pull, _ = self.make_pull()
+        pull.tmpl, pull.last = "https://rr1/videoplayback/itag/98/sq/42/x.ts", 42
+        forces = []
+        ts.live_entry = lambda vid, force=False: forces.append(force)
+        answers = iter([(403, None, b""), (200, "video/mp2t", b"SEG")])
+        ts.GV_POOL = self.FakePool(lambda url: next(answers))
+        pull.q.put((1, 41))
+        pull.q.put((9, -1))
+        pull.worker()
+        self.assertEqual(forces, [True])
+        self.assertEqual(pull.segs[41], ("video/mp2t", b"SEG"))
+        self.assertEqual(self.sleeps, [0.2])
+
+    def test_playlist_fresh_stale_and_window(self):
+        pull, _ = self.make_pull()
+        pull.text, pull.text_at = "#EXTM3U\n", ts.time.time()
+        self.assertEqual(pull.playlist(), "#EXTM3U\n")
+        pull.text_at = 0
+        self.assertIsNone(pull.playlist())
+        pull.tmpl, pull.last = "https://rr1/videoplayback/itag/98/sq/2/x.ts", 2
+        pull.meta = {0: {"dur": 1.0, "disc": False, "dseq": 7},
+                     1: {"dur": 1.0, "disc": False, "dseq": 7},
+                     2: {"dur": 2.0, "disc": True, "dseq": 8}}
+        out = pull.window()
+        self.assertIn("#EXT-X-MEDIA-SEQUENCE:0", out)
+        self.assertIn("#EXT-X-DISCONTINUITY-SEQUENCE:7", out)
+        self.assertEqual(out.count("#EXT-X-DISCONTINUITY\n"), 1)
+        self.assertIn("#EXTINF:2.000000,", out)
+        segs = [l for l in out.splitlines() if l.startswith(ts.LIVE_BASE)]
+        self.assertEqual(len(segs), 3)
+
+    def test_segment_hit_out_of_window_and_urgent_queue(self):
+        pull, _ = self.make_pull()
+        pull.tmpl, pull.last = "https://rr1/videoplayback/itag/98/sq/42/x.ts", 42
+        pull.segs[41] = ("video/mp2t", b"HIT")
+        self.assertEqual(pull.segment(41), ("video/mp2t", b"HIT"))
+        self.assertEqual(pull.stats["hit"], 1)
+        self.assertIsNone(pull.segment(999))               # beyond the window: no waiting
+        self.assertEqual(pull.stats["miss"], 1)
+        self.assertIsNone(pull.segment(42, timeout=0.05))  # queued urgently, then times out
+        self.assertEqual(pull.stats["miss"], 2)
+        self.assertIn(42, pull.urgent)
+        self.assertEqual(pull.q.get_nowait(), (0, 42))
+
+    def test_live_pull_factory_lookup_without_creating(self):
+        saved = dict(ts.LIVE_PULL)
+        try:
+            ts.LIVE_PULL.clear()
+            self.assertIsNone(ts.live_pull(self.VID, "98", create=False))
+            fake = object()
+            ts.LIVE_PULL[(self.VID, "98")] = fake
+            self.assertIs(ts.live_pull(self.VID, "98", create=False), fake)
+            self.assertIs(ts.live_pull(self.VID, "98"), fake)
+        finally:
+            ts.LIVE_PULL.clear()
+            ts.LIVE_PULL.update(saved)
+
+
+class GVPoolReuse(unittest.TestCase):
+    def setUp(self):
+        import http.client as _hc
+        self._hc = _hc
+        self._orig_conn, self._orig_proxy = _hc.HTTPSConnection, ts.YT_PROXY
+        self.addCleanup(lambda: (setattr(_hc, "HTTPSConnection", self._orig_conn), setattr(ts, "YT_PROXY", self._orig_proxy)))
+        self.responses, self.instances = [], []
+        outer = self
+
+        class Sock:
+            def settimeout(self, t):
+                pass
+
+        class Resp:
+            def __init__(self, status, body=b"", headers=None, will_close=False):
+                self.status, self._body, self._h, self.will_close = status, body, headers or {}, will_close
+
+            def read(self):
+                return self._body
+
+            def getheader(self, name):
+                return self._h.get(name)
+
+        class Conn:
+            def __init__(self, host, port, timeout=None):
+                self.host, self.port, self.timeout = host, port, timeout
+                self.requests, self.closed, self.sock, self.tunnel, self.fail = [], False, Sock(), None, False
+                outer.instances.append(self)
+
+            def set_tunnel(self, h, p):
+                self.tunnel = (h, p)
+
+            def request(self, method, path):
+                self.requests.append(path)
+                if self.fail:
+                    raise OSError("stale")
+
+            def getresponse(self):
+                return outer.responses.pop(0)
+
+            def close(self):
+                self.closed = True
+        self.Resp, self.Conn = Resp, Conn
+        _hc.HTTPSConnection = Conn
+
+    def test_reuses_pooled_connection_through_proxy_tunnel(self):
+        ts.YT_PROXY = "127.0.0.1:40000"
+        pool = ts.GVPool()
+        self.responses = [self.Resp(200, b"A", {"Content-Type": "video/mp2t"}),
+                          self.Resp(200, b"B", {"Content-Type": "video/mp2t"})]
+        st, ct, body = pool.get("https://rr1---sn-x.googlevideo.com/videoplayback?id=1", timeout=15)
+        self.assertEqual((st, body), (200, b"A"))
+        conn = self.instances[0]
+        self.assertEqual((conn.host, conn.port), ("127.0.0.1", 40000))
+        self.assertEqual(conn.tunnel, ("rr1---sn-x.googlevideo.com", 443))
+        self.assertEqual(conn.requests, ["/videoplayback?id=1"])
+        st, ct, body = pool.get("https://rr1---sn-x.googlevideo.com/videoplayback?id=2")
+        self.assertEqual(body, b"B")
+        self.assertEqual(len(self.instances), 1)
+        self.assertEqual(conn.requests, ["/videoplayback?id=1", "/videoplayback?id=2"])
+
+    def test_redirect_is_followed_on_the_pooled_connection(self):
+        ts.YT_PROXY = ""
+        pool = ts.GVPool()
+        self.responses = [self.Resp(302, b"", {"Location": "/newpath?x=1"}), self.Resp(200, b"FINAL")]
+        st, ct, body = pool.get("https://h.example/old")
+        self.assertEqual((st, body), (200, b"FINAL"))
+        self.assertEqual(len(self.instances), 1)
+        self.assertEqual(self.instances[0].requests, ["/old", "/newpath?x=1"])
+
+    def test_stale_pooled_connection_is_retried_fresh(self):
+        ts.YT_PROXY = ""
+        pool = ts.GVPool()
+        self.responses = [self.Resp(200, b"A"), self.Resp(200, b"B")]
+        self.assertEqual(pool.get("https://h.example/a")[2], b"A")
+        self.instances[0].fail = True
+        self.assertEqual(pool.get("https://h.example/b")[2], b"B")
+        self.assertTrue(self.instances[0].closed)
+        self.assertEqual(len(self.instances), 2)
+
+    def test_closing_response_is_not_pooled(self):
+        ts.YT_PROXY = ""
+        pool = ts.GVPool()
+        self.responses = [self.Resp(200, b"A", will_close=True), self.Resp(200, b"B")]
+        self.assertEqual(pool.get("https://h.example/a")[2], b"A")
+        self.assertTrue(self.instances[0].closed)
+        self.assertEqual(pool.get("https://h.example/a")[2], b"B")
+        self.assertEqual(len(self.instances), 2)
+
+
+class SabrLoopRun(unittest.TestCase):
+    def setUp(self):
+        import subprocess as _sp
+        self._sp = _sp
+        self.saved = (ts.SABR, ts._deno, ts.YT_PROXY, dict(ts._sabr), ts.time.sleep, ts.time.time, _sp.Popen)
+        self.addCleanup(self.restore)
+        self.popen_calls = []
+
+        class FakeProc:
+            def __init__(self, lines):
+                self.stdout = lines
+
+            def wait(self):
+                return 0
+        self.FakeProc = FakeProc
+
+    def restore(self):
+        ts.SABR, ts._deno, ts.YT_PROXY, sabr, ts.time.sleep, ts.time.time, self._sp.Popen = (
+            self.saved[0], self.saved[1], self.saved[2], self.saved[3], self.saved[4], self.saved[5], self.saved[6])
+        ts._sabr.clear()
+        ts._sabr.update(sabr)
+
+    def install(self, procs):
+        ts._deno = lambda: "/fake/deno"
+        ts.SABR = "1"
+        queue = list(procs)
+
+        def fake_popen(cmd, env=None, stdout=None, stderr=None, text=None, errors=None):
+            self.popen_calls.append({"cmd": cmd, "env": env, "stdout": stdout, "stderr": stderr})
+            item = queue.pop(0)
+            if isinstance(item, Exception):
+                raise item
+            return item
+        self._sp.Popen = fake_popen
+
+    def stopping_sleep(self, record):
+        def fake(s):
+            record.append(s)
+            raise KeyboardInterrupt
+        return fake
+
+    def test_off_and_no_deno_return_without_starting(self):
+        self.install([])
+        ts.SABR = "0"
+        ts.sabr_loop()
+        ts.SABR = "1"
+        ts._deno = lambda: None
+        ts.sabr_loop()
+        self.assertEqual(self.popen_calls, [])
+
+    def test_ready_line_marks_ok_then_backs_off_10s(self):
+        proc = self.FakeProc(["[sabr] listening", "plain noise", "libEGL warning"])
+        self.install([proc])
+        ts.YT_PROXY = "127.0.0.1:40000"
+        ts._sabr.update({"proc": None, "ok": False, "fails": 0})
+        sleeps = []
+        ts.time.sleep = self.stopping_sleep(sleeps)
+        with self.assertRaises(KeyboardInterrupt):
+            ts.sabr_loop()
+        self.assertEqual(sleeps, [10])
+        self.assertIs(ts._sabr["proc"], proc)
+        self.assertFalse(ts._sabr["ok"])
+        self.assertEqual(ts._sabr["fails"], 1)
+        call = self.popen_calls[0]
+        self.assertEqual(call["cmd"][0], "/fake/deno")
+        self.assertTrue(call["cmd"][-1].endswith("sabr.mjs"))
+        self.assertEqual(call["env"]["HT_SABR_PORT"], str(ts.SABR_PORT))
+        self.assertEqual(call["env"]["HTTPS_PROXY"], "http://127.0.0.1:40000")
+        self.assertEqual(call["env"]["NO_PROXY"], "127.0.0.1,localhost")
+        self.assertEqual(call["stdout"], self._sp.PIPE)
+        self.assertEqual(call["stderr"], self._sp.STDOUT)
+
+    def test_long_run_resets_the_failure_count(self):
+        proc = self.FakeProc([])
+        self.install([proc])
+        ts._sabr.update({"proc": None, "ok": False, "fails": 3})
+        calls = [0]
+
+        def fake_time():
+            calls[0] += 1
+            return 1000 if calls[0] == 1 else 1700 + calls[0]
+        ts.time.time = fake_time
+        sleeps = []
+        ts.time.sleep = self.stopping_sleep(sleeps)
+        with self.assertRaises(KeyboardInterrupt):
+            ts.sabr_loop()
+        self.assertEqual(ts._sabr["fails"], 0)
+        self.assertEqual(sleeps, [5])
+
+    def test_spawn_failure_is_logged_and_backed_off(self):
+        self.install([OSError("noexec")])
+        ts._sabr.update({"proc": None, "ok": True, "fails": 0})
+        sleeps = []
+        ts.time.sleep = self.stopping_sleep(sleeps)
+        with self.assertRaises(KeyboardInterrupt):
+            ts.sabr_loop()
+        self.assertEqual(sleeps, [10])
+        self.assertEqual(ts._sabr["fails"], 1)
+        self.assertFalse(ts._sabr["ok"])
+
+
+class DoctorChecks(unittest.TestCase):
+    def setUp(self):
+        self.saved = (ts.YT_PROXY, ts.YT, ts.eng_search, ts.eng_video, ts.gv_open, ts.STATE,
+                      ts.YTDLP, ts.WHISPER_BIN, ts.WHISPER_MODEL, shutil.which)
+        self.addCleanup(self.restore)
+        self.stream_calls = 0
+        self.search_out = [{"id": "x"}]
+        self.video_out = {"title": "Me at the zoo", "client": "WEB",
+                          "adaptiveFormats": [{"type": "audio/mp4", "url": "https://x/a"}]}
+        self.mapping = {"https://www.cloudflare.com/cdn-cgi/trace": b"ip=203.0.113.7\nwarp=on\n",
+                        "https://www.youtube.com/generate_204": b""}
+        outer = self
+
+        class FakeYT:
+            def open(self, url, timeout=10):
+                outer.urls.append(url)
+                out = outer.mapping[url]
+                if isinstance(out, Exception):
+                    raise out
+
+                class R:
+                    def read(self):
+                        return out
+                return R()
+        self.urls = []
+        ts.YT = FakeYT()
+        ts.YT_PROXY = "127.0.0.1:40000"
+
+        def fake_search(q, hl, gl):
+            if isinstance(outer.search_out, Exception):
+                raise outer.search_out
+            return outer.search_out
+
+        def fake_video(vid):
+            if isinstance(outer.video_out, Exception):
+                raise outer.video_out
+            return outer.video_out
+
+        class StreamResp:
+            def read(self):
+                outer.stream_calls += 1
+                return b"x" * 10000
+        ts.eng_search, ts.eng_video = fake_search, fake_video
+        ts.gv_open = lambda url, rng, timeout: StreamResp()
+        ts.STATE = tempfile.mkdtemp(prefix="doctor-")
+        ts.YTDLP, ts.WHISPER_BIN, ts.WHISPER_MODEL = "/nonexistent/yt-dlp", "", ""
+        shutil.which = lambda cmd: "/usr/bin/ffmpeg" if cmd == "ffmpeg" else None
+
+    def restore(self):
+        (ts.YT_PROXY, ts.YT, ts.eng_search, ts.eng_video, ts.gv_open, ts.STATE,
+         ts.YTDLP, ts.WHISPER_BIN, ts.WHISPER_MODEL, shutil.which) = self.saved
+
+    def run_doctor(self):
+        import contextlib
+        import io
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            fails = ts.doctor()
+        return fails, buf.getvalue()
+
+    def test_all_required_checks_pass(self):
+        fails, out = self.run_doctor()
+        self.assertEqual(fails, 0)
+        self.assertIn("warp=on", out)
+        self.assertIn("203.0.113.7", out)
+        self.assertIn("Stream download", out)
+        self.assertIn("10000", out)
+        self.assertIn("All required checks passed.", out)
+        self.assertEqual(self.stream_calls, 1)
+        self.assertIn("warn", out)                          # yt-dlp/whisper are optional
+
+    def test_each_required_failure_is_counted(self):
+        import io as _io
+        self.mapping["https://www.cloudflare.com/cdn-cgi/trace"] = b"ip=203.0.113.7\nwarp=off\n"
+        self.mapping["https://www.youtube.com/generate_204"] = OSError("down")
+        self.search_out = RuntimeError("boom")
+        self.video_out = {"adaptiveFormats": []}
+        fails, out = self.run_doctor()
+        self.assertEqual(fails, 4)                          # WARP, reachable, search, video
+        self.assertIn("[FAIL] WARP proxy", out)
+        self.assertIn("[FAIL] YouTube reachable", out)
+        self.assertIn("[FAIL] Search", out)
+        self.assertIn("[FAIL] Video lookup", out)
+        self.assertNotIn("Stream download", out)
+        self.assertIn("4 required check(s) failed.", out)
+
+    def test_generate_204_http_204_counts_as_reachable(self):
+        import io as _io
+        ts.YT_PROXY = ""
+        self.mapping["https://www.youtube.com/generate_204"] = urllib.error.HTTPError(
+            "https://www.youtube.com/generate_204", 204, "No Content", {}, _io.BytesIO(b""))
+        fails, out = self.run_doctor()
+        self.assertEqual(fails, 0)
+        self.assertIn("HTTP 204", out)
+        self.assertNotIn("https://www.cloudflare.com/cdn-cgi/trace", self.urls)
+
+    def test_video_without_audio_format_fails_lookup(self):
+        self.video_out = {"title": "Silent", "adaptiveFormats": [{"type": "video/mp4", "url": "https://x/v"}]}
+        fails, out = self.run_doctor()
+        self.assertEqual(fails, 1)
+        self.assertIn("[FAIL] Video lookup", out)
+        self.assertEqual(self.stream_calls, 0)
+
+
 if __name__ == "__main__":
     unittest.main()

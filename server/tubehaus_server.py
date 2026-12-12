@@ -1344,9 +1344,12 @@ def live_segment_retry(u, code):
     if not m:
         return None
     vid, itag, sq = m.group(1), m.group(2), int(m.group(3))
+    forced = False
     for attempt in range(3):
         try:
-            e = live_entry(vid, force=(code == 403 and attempt == 0))
+            force = code == 403 and not forced
+            forced = forced or force
+            e = live_entry(vid, force=force)
             text = YT.open(e["variants"][itag][1], timeout=15).read().decode()
             segs = [l for l in text.splitlines() if l.startswith("https://")]
             last = int(re.search(r"/sq/(\d+)/", segs[-1]).group(1))
