@@ -644,7 +644,8 @@ def dash_mpd(vid):
     fs = [f for f in d.get("adaptiveFormats") or [] if f.get("url") and f.get("init") and f.get("index")]
     if not fs:
         raise ValueError("no streams")
-    esc = lambda s: str(s).replace("&", "&amp;").replace('"', "&quot;").replace("<", "&lt;")
+    esc = lambda s: str(s).replace("&", "&amp;").replace('"', "&quot;").replace("<", "&lt;").replace(">", "&gt;")
+    inum = lambda x: int(float(x or 0))
     sets = {}                                  # (kind, mime, track) -> [formats], in YouTube's order
     seen = set()
     hdr = lambda f: "vp9.2" in (f.get("type") or "") or "BT2020" in str(f.get("colorInfo") or "")
@@ -666,7 +667,7 @@ def dash_mpd(vid):
         sets.setdefault((kind, mime, tr.get("id") or ""), []).append(f)
     out = ['<?xml version="1.0" encoding="utf-8"?>',
            '<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" minBufferTime="PT1.500S" profiles="urn:mpeg:dash:profile:isoff-main:2011" '
-           'type="static" mediaPresentationDuration="PT%dS"><Period>' % int(d.get("lengthSeconds") or 0)]
+           'type="static" mediaPresentationDuration="PT%dS"><Period>' % inum(d.get("lengthSeconds"))]
     for n, ((kind, mime, tid), group) in enumerate(sorted(sets.items(), key=lambda x: x[0][0])):
         tr = _atrack(group[0]) if kind == "audio" else {}
         lang = ' lang="%s"' % esc(tr["lang"]) if tr.get("lang") else ""
@@ -678,18 +679,18 @@ def dash_mpd(vid):
             if tr.get("name"):
                 out.append("<Label>%s</Label>" % esc(tr["name"]))
         for f in group:
-            attrs = 'id="%s" bandwidth="%d" codecs="%s"' % (esc(f.get("itag")), int(f.get("bitrate") or 0), esc(_codecs(f)))
+            attrs = 'id="%s" bandwidth="%d" codecs="%s"' % (esc(f.get("itag")), inum(f.get("bitrate")), esc(_codecs(f)))
             if kind == "video":
                 m = re.match(r"(\d+)x(\d+)", f.get("size") or "")
                 if m:
                     attrs += ' width="%s" height="%s"' % m.groups()
                 if f.get("fps"):
-                    attrs += ' frameRate="%d"' % int(f["fps"])
+                    attrs += ' frameRate="%d"' % inum(f["fps"])
             else:
-                attrs += ' audioSamplingRate="%d"' % int(f.get("audioSampleRate") or 48000)
+                attrs += ' audioSamplingRate="%d"' % inum(f.get("audioSampleRate") or 48000)
             out.append("<Representation %s>" % attrs)
             if kind == "audio":
-                out.append('<AudioChannelConfiguration schemeIdUri="urn:mpeg:dash:23003:3:audio_channel_configuration:2011" value="%d"/>' % int(f.get("audioChannels") or 2))
+                out.append('<AudioChannelConfiguration schemeIdUri="urn:mpeg:dash:23003:3:audio_channel_configuration:2011" value="%d"/>' % inum(f.get("audioChannels") or 2))
             out.append("<BaseURL>%s</BaseURL>" % esc(_companion_url(f["url"])))
             out.append('<SegmentBase indexRange="%s"><Initialization range="%s"/></SegmentBase></Representation>' % (esc(f["index"]), esc(f["init"])))
         out.append("</AdaptationSet>")

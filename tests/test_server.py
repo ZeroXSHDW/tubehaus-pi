@@ -3041,5 +3041,156 @@ class ResolveMaster(unittest.TestCase):
         self.assertIn("ERROR: Video unavailable", str(cm.exception))
 
 
+class DashMpd(unittest.TestCase):
+    def build(self, formats, length="3723.9"):
+        orig_json, orig_fill = ts._video_json, ts._fill_ranges
+        ts._video_json = lambda vid: {"lengthSeconds": length, "adaptiveFormats": formats}
+        ts._fill_ranges = lambda d: None
+        try:
+            return ts.dash_mpd("dQw4w9WgXcQ")
+        finally:
+            ts._video_json, ts._fill_ranges = orig_json, orig_fill
+
+    def test_manifest_filters_dedupes_and_escapes(self):
+        fmts = [
+            {"url": "https://rr.googlevideo.com/v?a=1&b=2", "init": "0-10", "index": "11-20",
+             "type": 'video/webm; codecs="vp9"', "itag": 248, "bitrate": "2500000.5", "size": "1920x1080", "fps": "29.97"},
+            {"url": "https://rr.googlevideo.com/vhdr", "init": "0-10", "index": "11-20",
+             "type": 'video/webm; codecs="vp9.2"', "itag": 337, "bitrate": 9000000, "size": "1920x1080", "fps": 30},
+            {"url": "https://rr.googlevideo.com/v8k", "init": "0-10", "index": "11-20",
+             "type": 'video/webm; codecs="vp9.2"', "itag": 337, "bitrate": 20000000, "size": "7680x4320", "fps": 60},
+            {"url": "https://rr.googlevideo.com/vdup", "init": "0-10", "index": "11-20",
+             "type": 'video/webm; codecs="vp9"', "itag": 248, "bitrate": 2500000, "size": "1920x1080", "fps": 30},
+            {"url": "https://rr.googlevideo.com/a?xtags=drc%3D1", "init": "0-5", "index": "6-9",
+             "type": 'audio/webm; codecs="opus"', "itag": 999, "bitrate": 50000},
+            {"url": "https://rr.googlevideo.com/a2", "init": "0-5", "index": "6-9",
+             "type": 'audio/webm; codecs="opus"', "itag": 251, "bitrate": 128000,
+             "audioTrack": {"id": "ko.3", "displayName": "Korean dub"}},
+        ]
+        mpd = self.build(fmts)
+        self.assertIn('mediaPresentationDuration="PT3723S"', mpd)      # float-string length tolerated
+        self.assertIn('bandwidth="2500000"', mpd)                      # float-string bitrate tolerated
+        self.assertIn('frameRate="29"', mpd)
+        self.assertIn('lang="ko"', mpd)
+        self.assertIn('value="dub"', mpd)
+        self.assertIn("<Label>Korean dub</Label>", mpd)
+        self.assertIn("a=1&amp;b=2", mpd)                              # URLs escaped for XML
+        self.assertEqual(mpd.count("<Representation"), 3)              # SDR 1080 + HDR-only 8k + audio; HDR-at-SDR-size, dup itag and drc dropped
+        self.assertIn('height="4320"', mpd)
+        with self.assertRaises(ValueError):
+            self.build([])
+
+
+class LiveWindow(unittest.TestCase):
+    def test_rebuilds_full_window_ending_at_newest(self):
+        lines = ["#EXTM3U", "#EXT-X-VERSION:3", "#EXT-X-TARGETDURATION:1", "#EXT-X-MEDIA-SEQUENCE:41"]
+        for sq in (41, 42, 43):
+            lines += ["#EXTINF:1.000,", f"https://rr.googlevideo.com/id/abc/itag/98/sq/{sq}/seg.ts"]
+        out = ts.live_window("\n".join(lines))
+        self.assertIn("#EXT-X-MEDIA-SEQUENCE:4\n", out)                # 43 - LIVE_WINDOW(40) + 1
+        self.assertEqual(out.count("#EXTINF:"), 40)
+        self.assertIn("/api/p/live/s/", out)
+        self.assertTrue(out.endswith("\n"))
+
+    def test_without_sq_numbers_falls_back_to_encoding_each_segment(self):
+        out = ts.live_window("#EXTM3U\n#EXTINF:2.0,\nhttps://x.googlevideo.com/plain/seg1.ts\n")
+        self.assertIn("#EXTINF:2.0,", out)
+        self.assertIn(ts.LIVE_BASE, out)
+        self.assertNotIn("plain/seg1", out)                            # encoded, not leaked raw
+
+
+class YtdlStatusAndGc(unittest.TestCase):
+    def setUp(self):
+        self.job = "testjob123456"
+        self.addCleanup(lambda: ts.ytdl_jobs.pop(self.job, None))
+
+    def test_status_percentages(self):
+        self.assertEqual(ts.ytdl_status("nope")["status"], "error")
+        ts.ytdl_jobs[self.job] = {"status": "download", "prog": {"a": (50, 100), "b": (25, 100)}, "name": "v.mp4"}
+        st = ts.ytdl_status(self.job)
+        self.assertEqual((st["pct"], st["size"]), (35.6, 200))
+        ts.ytdl_jobs[self.job].update(status="merge")
+        self.assertEqual(ts.ytdl_status(self.job)["pct"], 97)
+        ts.ytdl_jobs[self.job].update(status="done")
+        self.assertEqual(ts.ytdl_status(self.job)["pct"], 100)
+
+    def test_gc_keeps_active_and_recent_deletes_old(self):
+        import tempfile as tf
+        root = tf.mkdtemp(prefix="ytdl-gc-")
+        orig = ts.YTDL_DIR
+        ts.YTDL_DIR = root
+        now = ts.time.time()
+        def mk(name, age):
+            p = os.path.join(root, name)
+            os.makedirs(p)
+            f = os.path.join(p, "f.bin")
+            open(f, "w").write("x")
+            os.utime(f, (now - age, now - age))
+            os.utime(p, (now - age, now - age))
+            return p
+        try:
+            old = mk("oldjob000001", 10000)
+            active = mk("active000001", 10000)
+            recent = mk("recent000001", 60)
+            ts.ytdl_jobs["active000001"] = {"status": "download", "prog": {}}
+            try:
+                ts.ytdl_gc()
+                self.assertFalse(os.path.exists(old))
+                self.assertTrue(os.path.exists(active))
+                self.assertTrue(os.path.exists(recent))
+            finally:
+                ts.ytdl_jobs.pop("active000001", None)
+        finally:
+            ts.YTDL_DIR = orig
+            shutil.rmtree(root, ignore_errors=True)
+
+    def test_gc_without_dir_is_quiet(self):
+        orig = ts.YTDL_DIR
+        ts.YTDL_DIR = os.path.join(tempfile.gettempdir(), "tubehaus-no-such-dir-xyz")
+        try:
+            ts.ytdl_gc()
+        finally:
+            ts.YTDL_DIR = orig
+
+
+class CapDirect(unittest.TestCase):
+    VID = "dQw4w9WgXcQ"
+
+    def tearDown(self):
+        ts.cap_fail.pop((self.VID, "en", False), None)
+
+    def test_fresh_cache_returned_without_fetching(self):
+        path = ts._cap_cache(self.VID, "en", False)
+        existed = os.path.exists(path)
+        old = open(path, "rb").read() if existed else None
+        orig_run = ts.subprocess.run
+        def boom(*a, **k):
+            raise AssertionError("must not fetch")
+        ts.subprocess.run = boom
+        try:
+            open(path, "wb").write(b"WEBVTT cached")
+            ts.cap_fail.pop((self.VID, "en", False), None)
+            self.assertEqual(ts.cap_direct(self.VID, "en"), b"WEBVTT cached")
+        finally:
+            ts.subprocess.run = orig_run
+            if old is None:
+                if os.path.exists(path):
+                    os.remove(path)
+            else:
+                open(path, "wb").write(old)
+
+    def test_recent_failure_is_not_retried(self):
+        path = ts._cap_cache(self.VID, "en", False)
+        if os.path.exists(path):
+            os.remove(path)
+        ts.cap_fail[(self.VID, "en", False)] = ts.time.time()
+        with self.assertRaises(ValueError):
+            ts.cap_direct(self.VID, "en")
+
+    def test_bad_language_rejected(self):
+        with self.assertRaises(ValueError):
+            ts.cap_direct(self.VID, "../etc")
+
+
 if __name__ == "__main__":
     unittest.main()
