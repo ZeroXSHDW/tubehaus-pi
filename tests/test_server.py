@@ -4629,5 +4629,226 @@ class OidcFinish(unittest.TestCase):
         self.assertNotIn("Authorization", self.seen["token_headers"])
 
 
+class EngPlayerState(unittest.TestCase):
+    VID = "dQw4w9WgXcQ"
+
+    def setUp(self):
+        self.orig = (ts.ENG_PLAYERS, ts.it_call, ts.eng_reroll, ts.warp_rotate,
+                     dict(ts.BOT_WALL), dict(ts.BOT_REFUSED))
+        ts.ENG_PLAYERS = [({"clientName": "C1"}, 1, "ua1"), ({"clientName": "C2"}, 2, "ua2")]
+        ts.BOT_WALL.update(until=0.0, n=0)
+        ts.BOT_REFUSED.clear()
+
+    def tearDown(self):
+        (ts.ENG_PLAYERS, ts.it_call, ts.eng_reroll, ts.warp_rotate, wall, refused) = self.orig
+        ts.BOT_WALL.clear(); ts.BOT_WALL.update(wall)
+        ts.BOT_REFUSED.clear(); ts.BOT_REFUSED.update(refused)
+
+    def ok(self, vid="x"):
+        return {"playabilityStatus": {"status": "OK"},
+                "streamingData": {"adaptiveFormats": [{"itag": 1, "url": "https://x/v"}]}}
+
+    def walled(self):
+        return {"playabilityStatus": {"status": "LOGIN_REQUIRED", "reason": "sign in to confirm you're not a bot"},
+                "streamingData": {}}
+
+    def script(self, answers):
+        calls = []
+        it = iter(answers)
+        def fake(ep, body, client, cid, ua, timeout=None):
+            calls.append(client["clientName"])
+            a = next(it)
+            if isinstance(a, Exception):
+                raise a
+            return a
+        ts.it_call = fake
+        return calls
+
+    def test_first_ok_client_wins(self):
+        calls = self.script([self.ok()])
+        d, client = ts._eng_player(self.VID, 3)
+        self.assertEqual((client, calls), ("C1", ["C1"]))
+
+    def test_second_client_after_wall(self):
+        calls = self.script([self.walled(), self.ok()])
+        d, client = ts._eng_player(self.VID, 3)
+        self.assertEqual((client, calls), ("C2", ["C1", "C2"]))
+
+    def test_404_reraises_other_errors_stop_after_one_pass(self):
+        self.script([ts.EngError("gone", 404)])
+        with self.assertRaises(ts.EngError):
+            ts._eng_player(self.VID, 3)
+        calls = self.script([ts.EngError("boom", 500), ts.EngError("boom", 500)])
+        ts.eng_reroll = lambda: (_ for _ in ()).throw(AssertionError("reroll must not run"))
+        d, client = ts._eng_player(self.VID, 3)
+        self.assertIsNone(client)
+        self.assertEqual(d["playabilityStatus"]["status"], "ERROR")
+        self.assertEqual(calls, ["C1", "C2"])            # errors are not a wall: no second pass
+
+    def test_all_walled_rerolls_then_warps_then_gives_up(self):
+        ts.eng_reroll = lambda: True
+        calls = self.script([self.walled(), self.walled(), self.ok()])
+        d, client = ts._eng_player(self.VID, 3)
+        self.assertEqual((client, calls), ("C1", ["C1", "C2", "C1"]))
+
+        ts.eng_reroll = lambda: False
+        seen = {}
+        def fake_rotate(why, started):
+            seen["why"] = why
+            return True
+        ts.warp_rotate = fake_rotate
+        calls = self.script([self.walled(), self.walled(), self.ok()])
+        d, client = ts._eng_player(self.VID, 3)
+        self.assertEqual(client, "C1")
+        self.assertEqual(seen["why"], "player LOGIN_REQUIRED")
+
+        ts.warp_rotate = lambda why, started: False
+        walled_d = self.walled()
+        calls = self.script([walled_d, self.walled()])
+        d, client = ts._eng_player(self.VID, 3)
+        self.assertIsNone(client)
+        self.assertIs(d, walled_d)                       # the first refusal is what's kept
+
+    def test_ok_without_urls_is_kept_but_not_a_win(self):
+        no_urls = {"playabilityStatus": {"status": "OK"}, "streamingData": {"adaptiveFormats": [{"itag": 1}]}}
+        calls = self.script([no_urls, self.ok()])
+        d, client = ts._eng_player(self.VID, 3)
+        self.assertEqual(client, "C2")
+
+    def test_wrapper_caches_refusals_and_clears_on_success(self):
+        ts._eng_player = lambda vid, tries: (self.walled(), None)
+        orig = ts._eng_player
+        self.addCleanup(lambda: setattr(ts, "_eng_player", orig))
+        ts.eng_player(self.VID)
+        self.assertEqual(ts.BOT_WALL["n"], 1)
+        self.assertGreater(ts.BOT_WALL["until"], ts.time.time() + 30)
+        self.assertIn(self.VID, ts.BOT_REFUSED)
+        ts._eng_player = lambda vid, tries: (_ for _ in ()).throw(AssertionError("cached refusal must be used"))
+        d, client = ts.eng_player(self.VID)
+        self.assertIsNone(client)
+
+
+class VidBg(unittest.TestCase):
+    def setUp(self):
+        self.saved = (ts.VID_PREFETCH, ts.SABR, ts.PUBLIC_MODE, dict(ts.vid_cache), set(ts.vid_busy))
+        self.fetched = []
+        self.orig_fetch, self.orig_sleep = ts.vid_fetch, ts.time.sleep
+        ts.vid_fetch = lambda key, *a, **k: self.fetched.append(key)
+        ts.time.sleep = lambda s: None
+        ts.PUBLIC_MODE = False
+
+    def tearDown(self):
+        ts.VID_PREFETCH, ts.SABR, ts.PUBLIC_MODE, cache, busy = self.saved
+        ts.vid_cache.clear(); ts.vid_cache.update(cache)
+        ts.vid_busy.clear(); ts.vid_busy.update(busy)
+        ts.vid_fetch, ts.time.sleep = self.orig_fetch, self.orig_sleep
+
+    def test_refresh_only_without_prefetch_source(self):
+        ts.vid_busy.add("/api/v1/videos/dQw4w9WgXcQ")
+        ts.vid_bg("/api/v1/videos/dQw4w9WgXcQ")
+        self.assertEqual(self.fetched, ["/api/v1/videos/dQw4w9WgXcQ"])
+        self.assertNotIn("/api/v1/videos/dQw4w9WgXcQ", ts.vid_busy)
+
+    def test_prefetch_skips_cached_bad_and_caps(self):
+        ts.VID_PREFETCH, ts.SABR = 2, "1"
+        ts.vid_cache["/api/v1/videos/hotvideo123"] = (0, {})
+        src = {"recommendedVideos": [{"videoId": "hotvideo123"}, {"videoId": "bad"},
+                                     {"videoId": "goodvideo12"}, {"videoId": "goodvideo34"}, {"videoId": "goodvideo56"}]}
+        ts.vid_bg(None, src)
+        self.assertEqual(self.fetched, ["/api/v1/videos/goodvideo12", "/api/v1/videos/goodvideo34"])
+
+    def test_sabr_only_caps_at_one_and_public_mode_never_prefetches(self):
+        ts.VID_PREFETCH, ts.SABR = 5, "only"
+        src = {"recommendedVideos": [{"videoId": "goodvideo12"}, {"videoId": "goodvideo34"}]}
+        ts.vid_bg(None, src)
+        self.assertEqual(self.fetched, ["/api/v1/videos/goodvideo12"])
+        self.fetched.clear()
+        ts.PUBLIC_MODE = True
+        ts.SABR = "1"
+        ts.vid_bg(None, src)
+        self.assertEqual(self.fetched, [])
+
+    def test_bot_wall_stops_prefetching(self):
+        ts.VID_PREFETCH, ts.SABR = 5, "1"
+        orig_wall = ts.bot_walled
+        ts.bot_walled = lambda: True
+        self.addCleanup(lambda: setattr(ts, "bot_walled", orig_wall))
+        ts.vid_bg(None, {"recommendedVideos": [{"videoId": "goodvideo12"}]})
+        self.assertEqual(self.fetched, [])
+
+
+class ShortsNext(unittest.TestCase):
+    def setUp(self):
+        self.orig_guest, self.orig_load = ts.guest, ts._sh_load
+        ts.guest = lambda: True                                  # deterministic empty-profile branch
+        ts._sh_load = lambda: (_ for _ in ()).throw(AssertionError("guest branch must not load"))
+        self.addCleanup(lambda: (setattr(ts, "guest", self.orig_guest), setattr(ts, "_sh_load", self.orig_load)))
+
+    def stub_pools(self, items):
+        orig_pool, orig_search = ts._sh_pool, ts._sh_search
+        keys = []
+        ts._sh_pool = lambda key, ttl, fn: (keys.append(key), fn())[1]
+        ts._sh_search = lambda *a, **k: items
+        self.addCleanup(lambda: (setattr(ts, "_sh_pool", orig_pool), setattr(ts, "_sh_search", orig_search)))
+        return keys
+
+    def item(self, vid, title="A dance", src="pop"):
+        return {"id": vid, "title": title, "src": src, "authorId": "UC" + vid[:2] + "x" * 20,
+                "views": 1000, "published": ts.time.time()}
+
+    def test_guest_d_branch_and_popular_pool(self):
+        keys = self.stub_pools([self.item("dQw4w9WgXcQ"), self.item("abc123XYZ_-")])
+        got = ts.shorts_next({"n": "2"})
+        self.assertEqual(sorted(v["id"] for v in got["items"]), ["abc123XYZ_-", "dQw4w9WgXcQ"])   # rank order is randomised
+        self.assertEqual(got["learned"], {"channels": 0, "keywords": 0})
+        self.assertIn("pop:US", keys)
+
+    def test_bad_n_and_region_and_skip(self):
+        self.stub_pools([self.item("dQw4w9WgXcQ"), self.item("abc123XYZ_-")])
+        got = ts.shorts_next({"n": "banana", "region": "xx1", "skip": "dQw4w9WgXcQ,short"})
+        self.assertEqual([v["id"] for v in got["items"]], ["abc123XYZ_-"])
+
+    def test_seq_seed_creates_reel_pool_only_for_valid_ids(self):
+        keys = self.stub_pools([])
+        ts.shorts_next({"seq": "1", "seed": "dQw4w9WgXcQ", "region": "KR"})
+        self.assertIn("reel:dQw4w9WgXcQ", keys)
+        keys.clear()
+        ts.shorts_next({"seq": "1", "seed": "too-short"})
+        self.assertFalse(any(k.startswith("reel:") for k in keys))
+
+
+class LiveEntry(unittest.TestCase):
+    VID = "dQw4w9WgXcQ"
+
+    def setUp(self):
+        self.old_cache = dict(ts.LIVE_CACHE)
+        ts.LIVE_CACHE.clear()
+        self.resolves = []
+        self.refreshed = []
+        self.orig_resolve, self.orig_refresher = ts.resolve_master, ts.live_refresher
+        ts.resolve_master = lambda vid: (self.resolves.append(vid), {"at": ts.time.time(), "variants": {}, "used": 0})[1]
+        ts.live_refresher = lambda vid: self.refreshed.append(vid)
+
+    def tearDown(self):
+        ts.resolve_master, ts.live_refresher = self.orig_resolve, self.orig_refresher
+        ts.LIVE_CACHE.clear()
+        ts.LIVE_CACHE.update(self.old_cache)
+
+    def test_miss_resolves_and_starts_refresher_once_per_entry(self):
+        e = ts.live_entry(self.VID)
+        self.assertEqual(self.resolves, [self.VID])
+        self.assertGreater(e["used"], 0)
+        ts.live_entry(self.VID)
+        self.assertEqual(self.resolves, [self.VID])              # fresh hit: no re-resolve
+
+    def test_stale_and_forced_reresolve(self):
+        ts.live_entry(self.VID)
+        ts.LIVE_CACHE[self.VID]["at"] = ts.time.time() - 1801
+        ts.live_entry(self.VID)
+        self.assertEqual(len(self.resolves), 2)
+        ts.live_entry(self.VID, force=True)
+        self.assertEqual(len(self.resolves), 3)
+
+
 if __name__ == "__main__":
     unittest.main()
