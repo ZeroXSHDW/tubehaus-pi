@@ -4850,5 +4850,246 @@ class LiveEntry(unittest.TestCase):
         self.assertEqual(len(self.resolves), 3)
 
 
+class MemGcAndLoops(unittest.TestCase):
+    def sleep_seq(self, seq):
+        orig = ts.time.sleep
+        it = iter(seq)
+        def fake(s):
+            nxt = next(it)
+            if nxt == "stop":
+                raise KeyboardInterrupt
+        ts.time.sleep = fake
+        self.addCleanup(lambda: setattr(ts.time, "sleep", orig))
+
+    def test_mem_gc_drops_only_stale_entries(self):
+        now = ts.time.time()
+        saved = []
+        for cache, lk in ((ts.eng_ch_cache, ts.eng_ch_lk), (ts.api_cache, ts.api_lk), (ts.vid_cache, ts.vid_lk)):
+            with lk:
+                saved.append(dict(cache))
+                cache.clear()
+                cache["old"] = (now - 10 * 86400, "x")
+                cache["fresh"] = (now, "x")
+        try:
+            ts.mem_gc()
+            for cache, lk in ((ts.eng_ch_cache, ts.eng_ch_lk), (ts.api_cache, ts.api_lk), (ts.vid_cache, ts.vid_lk)):
+                with lk:
+                    self.assertNotIn("old", cache)
+                    self.assertIn("fresh", cache)
+        finally:
+            for (cache, lk), old in zip(((ts.eng_ch_cache, ts.eng_ch_lk), (ts.api_cache, ts.api_lk), (ts.vid_cache, ts.vid_lk)), saved):
+                with lk:
+                    cache.clear()
+                    cache.update(old)
+
+    def test_mem_gc_loop_runs_body_then_a_sleep_stops_it(self):
+        calls = []
+        orig = ts.mem_gc
+        ts.mem_gc = lambda: calls.append(1)
+        self.addCleanup(lambda: setattr(ts, "mem_gc", orig))
+        self.sleep_seq([None, "stop"])
+        with self.assertRaises(KeyboardInterrupt):
+            ts.mem_gc_loop()
+        self.assertEqual(calls, [1])
+
+    def test_yt_feed_and_ytdl_gc_loops(self):
+        calls = []
+        orig_refresh, orig_gc = ts.yt_feed_refresh, ts.ytdl_gc
+        ts.yt_feed_refresh = lambda: calls.append("feed")
+        ts.ytdl_gc = lambda: calls.append("gc")
+        self.addCleanup(lambda: (setattr(ts, "yt_feed_refresh", orig_refresh), setattr(ts, "ytdl_gc", orig_gc)))
+        self.sleep_seq(["stop"])
+        with self.assertRaises(KeyboardInterrupt):
+            ts.yt_feed_loop()
+        self.sleep_seq(["stop"])
+        with self.assertRaises(KeyboardInterrupt):
+            ts.ytdl_gc_loop()
+        self.assertEqual(calls, ["feed", "gc"])
+
+    def test_stats_loop_prunes_and_saves_and_skips_when_not_public(self):
+        orig_sleep = ts.time.sleep
+        try:
+            ts.time.sleep = lambda s: (_ for _ in ()).throw(AssertionError("must not loop"))
+            orig_public = ts.PUBLIC_MODE
+            ts.PUBLIC_MODE = False
+            try:
+                ts.stats_loop()
+            finally:
+                ts.PUBLIC_MODE = orig_public
+        finally:
+            ts.time.sleep = orig_sleep
+
+        import tempfile as _tf
+        saved = (ts.PUBLIC_MODE, ts.STATS, dict(ts.stats))
+        path = os.path.join(_tf.mkdtemp(prefix="stats-"), "stats.json")
+        recent = ts.time.strftime("%Y-%m-%dT%H", ts.time.gmtime())
+        json.dump({"2000-01-01T00": {"plays": 3}, recent: {"plays": 9}}, open(path, "w"))
+        ts.PUBLIC_MODE, ts.STATS = True, path
+        ts.stats.clear()
+        ts.stats[recent] = {"plays": 2}
+        ts.stats["2001-01-01T00"] = {"plays": 4}
+        self.sleep_seq([None, "stop"])
+        try:
+            with self.assertRaises(KeyboardInterrupt):
+                ts.stats_loop()
+        finally:
+            ts.PUBLIC_MODE, ts.STATS, old_stats = saved[0], saved[1], saved[2]
+            ts.stats.clear()
+            ts.stats.update(old_stats)
+        on_disk = json.load(open(path))
+        self.assertNotIn("2000-01-01T00", on_disk)          # pruned by age
+        self.assertNotIn("2001-01-01T00", on_disk)
+        self.assertEqual(on_disk[recent], {"plays": 2})     # in-memory counts win over the file
+
+
+class YtFeedRefresh(unittest.TestCase):
+    def test_dedupes_subs_and_resets_running(self):
+        orig = {k: getattr(ts, k) for k in ("_lib_owners", "_yt_load", "yt_feed_one", "feed_save", "yt_fill_thumbs", "mem_gc")}
+        old_left = ts._FEED_ASK.get("left")
+        fetched, saved_subs, gc_calls = [], [], []
+        ts._lib_owners = lambda: ["u1", "u2"]
+        ts._yt_load = lambda u=None: {"subs": ["UC" + "a" * 22, "UC" + "b" * 22]}
+        ts.yt_feed_one = lambda cid: fetched.append(cid)
+        ts.feed_save = lambda subs: saved_subs.append(list(subs))
+        ts.yt_fill_thumbs = lambda: None
+        ts.mem_gc = lambda: gc_calls.append(1)
+        ts.yt_feed["running"] = False
+        try:
+            ts.yt_feed_refresh()
+            self.assertEqual(sorted(fetched), ["UC" + "a" * 22, "UC" + "b" * 22])   # once each, though two owners follow both
+            self.assertEqual(saved_subs, [["UC" + "a" * 22, "UC" + "b" * 22]])
+            self.assertFalse(ts.yt_feed["running"])
+            self.assertGreater(ts.yt_feed["updated"], 0)
+            self.assertEqual(gc_calls, [1])
+            self.assertEqual(ts._FEED_ASK["left"], 300)
+            ts.yt_feed["running"] = True                     # a refresh already running: do nothing
+            fetched.clear()
+            ts.yt_feed_refresh()
+            self.assertEqual(fetched, [])
+        finally:
+            for k, v in orig.items():
+                setattr(ts, k, v)
+            ts.yt_feed["running"] = False
+            if old_left is None:
+                ts._FEED_ASK.pop("left", None)
+            else:
+                ts._FEED_ASK["left"] = old_left
+
+
+class LiveRefresherRun(unittest.TestCase):
+    VID = "dQw4w9WgXcQ"
+
+    def setUp(self):
+        self.old_cache = dict(ts.LIVE_CACHE)
+        ts.LIVE_CACHE.clear()
+        self.orig_sleep, self.orig_resolve = ts.time.sleep, ts.resolve_master
+
+    def tearDown(self):
+        ts.time.sleep, ts.resolve_master = self.orig_sleep, self.orig_resolve
+        ts.LIVE_CACHE.clear()
+        ts.LIVE_CACHE.update(self.old_cache)
+
+    def test_unused_entry_is_dropped_and_loop_ends(self):
+        ts.LIVE_CACHE[self.VID] = {"at": ts.time.time(), "used": ts.time.time() - 121, "variants": {}}
+        ts.time.sleep = lambda s: None
+        ts.live_refresher(self.VID)                          # returns after dropping
+        self.assertNotIn(self.VID, ts.LIVE_CACHE)
+
+    def test_used_entry_is_reresolved_keeping_used(self):
+        used_at = ts.time.time()
+        ts.LIVE_CACHE[self.VID] = {"at": used_at - 600, "used": used_at, "variants": {"old": 1}}
+        ts.resolve_master = lambda vid: {"at": ts.time.time(), "variants": {"new": 2}, "used": 0}
+        sleeps = iter([None, "stop"])
+        def fake_sleep(s):
+            if next(sleeps) == "stop":
+                raise KeyboardInterrupt
+        ts.time.sleep = fake_sleep
+        with self.assertRaises(KeyboardInterrupt):
+            ts.live_refresher(self.VID)
+        e = ts.LIVE_CACHE[self.VID]
+        self.assertEqual(e["variants"], {"new": 2})
+        self.assertEqual(e["used"], used_at)                 # the watcher's last use survives the re-resolve
+
+
+class EngSabrCases(unittest.TestCase):
+    VID = "dQw4w9WgXcQ"
+
+    def setUp(self):
+        self.saved = (ts.SABR, dict(ts._sabr), ts.sabr_get, ts.warp_sorry, ts.warp_rotate, ts.time.sleep)
+        self.addCleanup(self.restore)
+
+    def restore(self):
+        ts.SABR, sabr, ts.sabr_get, ts.warp_sorry, ts.warp_rotate, ts.time.sleep = (
+            self.saved[0], self.saved[1], self.saved[2], self.saved[3], self.saved[4], self.saved[5])
+        ts._sabr.clear()
+        ts._sabr.update(sabr)
+
+    def ok_answer(self):
+        return {"playabilityStatus": {"status": "OK"}, "streamingData": {"adaptiveFormats": [{"itag": 137, "url": "https://x"}]}}
+
+    def stub_get(self, fn):
+        import types as _t
+        class R:
+            def __init__(self, obj):
+                self._obj = obj
+            def read(self):
+                return json.dumps(self._obj).encode()
+            def __enter__(self):
+                return self
+            def __exit__(self, *a):
+                return False
+        def fake(path, timeout=60):
+            out = fn(path)
+            if isinstance(out, Exception):
+                raise out
+            return R(out)
+        ts.sabr_get = fake
+
+    def test_off_and_not_ready(self):
+        ts.SABR = "0"
+        ts.sabr_get = lambda *a, **k: (_ for _ in ()).throw(AssertionError("must not call"))
+        self.assertIsNone(ts.eng_sabr(self.VID))
+        ts.SABR = "1"
+        ts._sabr["ok"] = False
+        self.assertIsNone(ts.eng_sabr(self.VID))             # not ready, and not waited for
+
+    def test_ok_and_not_ok_answers(self):
+        ts.SABR = "1"
+        ts._sabr["ok"] = True
+        self.stub_get(lambda path: self.ok_answer())
+        self.assertEqual(ts.eng_sabr(self.VID, "ko", "KR")["playabilityStatus"]["status"], "OK")
+        self.stub_get(lambda path: {"playabilityStatus": {"status": "ERROR", "reason": "nope"}})
+        self.assertIsNone(ts.eng_sabr(self.VID))
+        self.stub_get(lambda path: {"playabilityStatus": {"status": "OK"}, "streamingData": {}})
+        self.assertIsNone(ts.eng_sabr(self.VID))
+
+    def test_502_sorry_retries_once_after_rotation(self):
+        import io as _io
+        ts.SABR = "1"
+        ts._sabr["ok"] = True
+        answers = iter([urllib.error.HTTPError("http://127.0.0.1/prepare", 502, "bad gateway", {}, _io.BytesIO(b"")),
+                        self.ok_answer()])
+        self.stub_get(lambda path: next(answers))
+        ts.warp_sorry = lambda: True
+        rotated = []
+        ts.warp_rotate = lambda why, started: (rotated.append(why), True)[1]
+        got = ts.eng_sabr(self.VID)
+        self.assertEqual(got["playabilityStatus"]["status"], "OK")
+        self.assertEqual(rotated, ["watch page sorry"])
+
+    def test_only_mode_waits_for_the_helper(self):
+        ts.SABR = "only"
+        ts._sabr["ok"] = False
+        self.stub_get(lambda path: self.ok_answer())
+        sleeps = []
+        def fake_sleep(s):
+            sleeps.append(s)
+            if len(sleeps) == 2:
+                ts._sabr["ok"] = True
+        ts.time.sleep = fake_sleep
+        self.assertIsNotNone(ts.eng_sabr(self.VID))
+        self.assertEqual(sleeps, [0.5, 0.5])
+
+
 if __name__ == "__main__":
     unittest.main()
