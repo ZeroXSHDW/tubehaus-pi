@@ -3331,5 +3331,192 @@ class EngCaptionList(unittest.TestCase):
             ts._video_json = orig
 
 
+class EngSuggest(unittest.TestCase):
+    def stub_yt(self, text):
+        import types
+        class R:
+            headers = types.SimpleNamespace(get_content_charset=lambda: "utf-8")
+            def read(self):
+                return text.encode()
+        class FakeYT:
+            def open(self, req, timeout=None):
+                return R()
+        return FakeYT()
+
+    def test_jsonp_and_plain_json_answers(self):
+        orig = ts.YT
+        ts.YT = self.stub_yt('window.google.ac.h(["hello",[["hello world",0],["hello there",1],[42,2]],{"x":1}])')
+        try:
+            self.assertEqual(ts.eng_suggest({"q": "hello"}, "ko", "KR")["suggestions"], ["hello world", "hello there"])
+            ts.YT = self.stub_yt('["hello",[["plain json",0]]]')
+            self.assertEqual(ts.eng_suggest({"q": "hello"}, "en", "US")["suggestions"], ["plain json"])
+        finally:
+            ts.YT = orig
+
+    def test_garbage_and_network_failure_give_empty(self):
+        orig = ts.YT
+        try:
+            ts.YT = self.stub_yt("garbage with no structure")
+            self.assertEqual(ts.eng_suggest({"q": "hello"}, "en", "US"), {"query": "hello", "suggestions": []})
+            ts.YT = self.stub_yt('window.google.ac.h(["only-one-element"])')
+            self.assertEqual(ts.eng_suggest({"q": "hello"}, "en", "US")["suggestions"], [])
+        finally:
+            ts.YT = orig
+
+    def test_blank_query_never_fetches(self):
+        class Boom:
+            def open(self, *a, **k):
+                raise AssertionError("must not fetch")
+        orig = ts.YT
+        ts.YT = Boom()
+        try:
+            self.assertEqual(ts.eng_suggest({"q": "   "}, "en", "US"), {"query": "   ", "suggestions": []})
+        finally:
+            ts.YT = orig
+
+
+class MusicSongsFor(unittest.TestCase):
+    def vr(self, vid, title, secs, badges=None, overlays=None, upcoming=False):
+        d = {"videoId": vid, "title": {"runs": [{"text": title}]}, "lengthText": secs,
+             "longBylineText": {"runs": [{"text": "Artist", "navigationEndpoint": {"browseEndpoint": {"browseId": "UC" + "a" * 22}}}]}}
+        if badges:
+            d["badges"] = [{"metadataBadgeRenderer": {"style": b}} for b in badges]
+        if overlays:
+            d["thumbnailOverlays"] = overlays
+        if upcoming:
+            d["upcomingEventData"] = {"startTime": "2999-01-01T00:00:00Z"}
+        return {"videoRenderer": d}
+
+    def test_filters_live_upcoming_shorts_and_wrong_lengths(self):
+        contents = [
+            self.vr("dQw4w9WgXcQ", "Good Song", "3:30"),
+            self.vr("abc123XYZ_-", "Too Long Epic", "25:00"),
+            self.vr("live1234567", "Live Now", "3:00", badges=["BADGE_STYLE_TYPE_LIVE_NOW"]),
+            self.vr("short123456", "A Short", "3:00", overlays=[{"thumbnailOverlayBadgeViewModel": {"style": "SHORTS"}}]),            self.vr("upcome12345", "Upcoming", "5:00", upcoming=True),
+            self.vr("nolength123", "No Length Known", ""),
+        ]
+        orig = ts.yt_call
+        ts.yt_call = lambda *a, **k: {"contents": contents}
+        try:
+            got = ts.music_songs_for("q", "en", "US")
+        finally:
+            ts.yt_call = orig
+        self.assertEqual([(s["id"], s["len"]) for s in got], [("dQw4w9WgXcQ", 210), ("nolength123", 0)])
+        self.assertEqual(got[0]["artist"], "Artist")
+
+
+class EngApiNow(unittest.TestCase):
+    def setUp(self):
+        self.orig = {k: getattr(ts, k) for k in ("eng_video", "eng_search", "eng_channel", "eng_channel_tab")}
+        self.seen = {}
+
+    def tearDown(self):
+        for k, v in self.orig.items():
+            setattr(ts, k, v)
+
+    def test_stats_and_unknown_paths(self):
+        code, d = ts.eng_api_now("/api/v1/stats", {})
+        self.assertEqual((code, d["software"]["name"]), (200, "tubehaus"))
+        self.assertEqual(ts.eng_api_now("/api/v1/nope", {}), (404, {"error": "Not found"}))
+        self.assertEqual(ts.eng_api_now("/api/v1/auth/foo", {})[0], 404)
+
+    def test_language_and_region_are_sanitized(self):
+        ts.eng_search = lambda qs, hl, gl: self.seen.update(hl=hl, gl=gl) or {"ok": True}
+        ts.eng_api_now("/api/v1/search", {"hl": "../../etc", "region": "usa1"})
+        self.assertEqual(self.seen, {"hl": "en", "gl": "US"})
+        ts.eng_api_now("/api/v1/search", {"hl": "ko", "region": "kr"})
+        self.assertEqual(self.seen, {"hl": "ko", "gl": "KR"})
+
+    def test_video_fast_partial_and_local_rewrite(self):
+        ts.eng_video = lambda vid, hl="en", gl="US", fast=False: {
+            "adaptiveFormats": [{"url": "https://rr.googlevideo.com/v?x=1", "itag": 248}],
+            "formatStreams": [{"url": "/already/local", "itag": 18}]}
+        code, d = ts.eng_api_now("/api/v1/videos/dQw4w9WgXcQ", {"fast": "1", "local": "true"})
+        self.assertEqual(code, 200)
+        self.assertTrue(d["partial"])
+        self.assertTrue(d["adaptiveFormats"][0]["url"].startswith("/companion/videoplayback?"))
+        self.assertEqual(d["formatStreams"][0]["url"], "/already/local")
+
+    def test_channel_tabs_route_latest_to_videos(self):
+        ts.eng_channel_tab = lambda ucid, tab, qs, hl, gl: self.seen.update(ucid=ucid, tab=tab) or {"items": []}
+        ts.eng_api_now("/api/v1/channels/UCabc/latest", {})
+        self.assertEqual(self.seen, {"ucid": "UCabc", "tab": "videos"})
+        ts.eng_channel = lambda ucid, hl, gl: {"authorId": ucid}
+        self.assertEqual(ts.eng_api_now("/api/v1/channels/UCabc", {}), (200, {"authorId": "UCabc"}))
+
+    def test_engine_errors_pass_through_others_become_500(self):
+        def denied(*a, **k):
+            raise ts.EngError("denied by the engine", 403)
+        ts.eng_search = denied
+        self.assertEqual(ts.eng_api_now("/api/v1/search", {}), (403, {"error": "denied by the engine"}))
+        def boom(*a, **k):
+            raise RuntimeError("kaboom")
+        ts.eng_search = boom
+        self.assertEqual(ts.eng_api_now("/api/v1/search", {})[0], 500)
+
+
+class OidcStart(unittest.TestCase):
+    def setUp(self):
+        self.saved = (ts.OIDC_ID, ts.OIDC_SCOPES, ts.PUBLIC, dict(ts.oidc_meta))
+        with ts.auth_lk:
+            ts.oidc_pending.clear()
+        ts.OIDC_ID = "client-123"
+        ts.OIDC_SCOPES = "openid profile"
+        ts.PUBLIC = "https://example.com"
+        ts.oidc_meta.update(d={"authorization_endpoint": "https://idp.example.com/authorize?prompt=consent",
+                               "token_endpoint": "https://idp.example.com/token",
+                               "userinfo_endpoint": "https://idp.example.com/me"}, at=ts.time.time())
+
+    def tearDown(self):
+        ts.OIDC_ID, ts.OIDC_SCOPES, ts.PUBLIC, meta = self.saved
+        ts.oidc_meta.clear()
+        ts.oidc_meta.update(meta)
+        with ts.auth_lk:
+            ts.oidc_pending.clear()
+
+    def test_authorize_url_and_pending_state(self):
+        import urllib.parse as up
+        url, state = ts.oidc_start("https://evil.com/steal", link="erin")
+        q = dict(up.parse_qsl(up.urlsplit(url).query))
+        self.assertEqual(up.urlsplit(url).scheme + "://" + up.urlsplit(url).netloc + up.urlsplit(url).path,
+                         "https://idp.example.com/authorize")
+        self.assertEqual(q["prompt"], "consent")                       # endpoint's own query preserved
+        self.assertEqual(q["response_type"], "code")
+        self.assertEqual(q["client_id"], "client-123")
+        self.assertEqual(q["redirect_uri"], "https://example.com/api/p/auth/oidc/callback")
+        self.assertEqual(q["state"], state)
+        self.assertEqual(q["code_challenge_method"], "S256")
+        self.assertTrue(q["code_challenge"])
+        with ts.auth_lk:
+            verifier, back, exp, link = ts.oidc_pending[state]
+        self.assertEqual(back, "/")                                    # off-site return refused
+        self.assertEqual(link, "erin")
+        self.assertGreater(exp, ts.time.time())
+        self.assertTrue(verifier)
+
+    def test_expired_pending_entries_are_swept(self):
+        with ts.auth_lk:
+            ts.oidc_pending["stale-state"] = ("v", "/", ts.time.time() - 1, None)
+        ts.oidc_start("/watch?v=x")
+        with ts.auth_lk:
+            self.assertNotIn("stale-state", ts.oidc_pending)
+
+    def test_safe_back(self):
+        self.assertEqual(ts._safe_back("/feed/subscriptions"), "/feed/subscriptions")
+        self.assertEqual(ts._safe_back("//evil.com/x"), "/")
+        self.assertEqual(ts._safe_back("https://evil.com"), "/")
+        self.assertEqual(ts._safe_back("/watch?v=a b"), "/watch?v=a%20b")
+        self.assertEqual(ts._safe_back("/x\r\nSet-Cookie: y"), "/x%0D%0ASet-Cookie:%20y")
+        self.assertEqual(ts._safe_back("/" + "a" * 2000), "/")
+        self.assertEqual(ts._safe_back(""), "/")
+
+    def test_oidc_username(self):
+        self.assertEqual(ts._oidc_username({"preferred_username": "Ann Lee!"}, "s1", {}), "ann_lee")
+        self.assertEqual(ts._oidc_username({"preferred_username": "Ann Lee!"}, "s1", {"ann_lee": {}}), "ann_lee_2")
+        self.assertEqual(ts._oidc_username({"email": "bob@example.com"}, "s1", {}), "bob")
+        got = ts._oidc_username({}, "some-subject", {})
+        self.assertTrue(got.startswith("user_") and len(got) == 11)
+
+
 if __name__ == "__main__":
     unittest.main()
